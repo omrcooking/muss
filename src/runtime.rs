@@ -1323,7 +1323,7 @@ static inline MussList_str muss_csv_parse_line(MussStr line) {
     int64_t i = 0;
     while (i <= line.len) {
         int64_t cap = 32, flen = 0;
-        char* buf = (char*)muss_str_alloc((size_t)cap);
+        char* buf = (char*)malloc((size_t)cap);
         if (i < line.len && line.data[i] == '"') {
             i++;
             while (i < line.len) {
@@ -1832,7 +1832,7 @@ pub fn emit_fn_typedef(params: &[Type], ret: &Type) -> String {
 pub const MUSS_RUNTIME_JSON: &str = r#"
 static inline MussStr muss_json_escape(MussStr s) {
     int64_t cap = s.len + 16, len = 0;
-    char* buf = (char*)muss_str_alloc((size_t)cap);
+    char* buf = (char*)malloc((size_t)cap);
     for (int64_t i = 0; i < s.len; i++) {
         unsigned char c = (unsigned char)s.data[i];
         while (len + 4 >= cap) { cap *= 2; buf = (char*)realloc(buf, (size_t)cap); }
@@ -1852,7 +1852,7 @@ static inline MussStr muss_json_read_string(const char* s, int64_t n, int64_t* p
     if (*pos >= n || s[*pos] != '"') return muss_str_lit("", 0);
     (*pos)++;
     int64_t cap = 32, len = 0;
-    char* buf = (char*)muss_str_alloc((size_t)cap);
+    char* buf = (char*)malloc((size_t)cap);
     while (*pos < n && s[*pos] != '"') {
         char c = s[(*pos)++];
         if (c == '\\' && *pos < n) {
@@ -1875,9 +1875,17 @@ static inline MussStr muss_json_read_raw_val(const char* s, int64_t n, int64_t* 
     if (s[*pos] == '"') return muss_json_read_string(s, n, pos);
     int64_t start = *pos;
     int depth = 0;
+    bool in_str = false;
     while (*pos < n) {
         char c = s[*pos];
-        if (c == '{' || c == '[') depth++;
+        if (in_str) {
+            if (c == '\\' && *pos + 1 < n) { (*pos) += 2; continue; }
+            if (c == '"') in_str = false;
+            (*pos)++;
+            continue;
+        }
+        if (c == '"') in_str = true;
+        else if (c == '{' || c == '[') depth++;
         else if (c == '}' || c == ']') { if (depth == 0) break; depth--; }
         else if (c == ',' && depth == 0) break;
         (*pos)++;

@@ -710,7 +710,7 @@ pub fn run_tests(root: &Path, overboost: bool, filter: Option<&str>) -> Result<(
             println!("  FAIL  {} ({:.1} ms)\n{}", name, ms, msg.trim());
         }
     }
-    println!("Test sonucu: {} geçti, {} başarısız.", passed, failed);
+    println!("Test results: {} passed, {} failed.", passed, failed);
     Ok((passed, failed))
 }
 
@@ -719,19 +719,19 @@ pub fn clean_project(root: &Path) -> Result<(), String> {
     let bdir = proj_root.join(&manifest.out_dir);
     let cdir = proj_root.join(".gus");
     if bdir.exists() {
-        std::fs::remove_dir_all(&bdir).map_err(|e| format!("build temizlenemedi: {}", e))?;
+        std::fs::remove_dir_all(&bdir).map_err(|e| format!("Failed to clean build dir: {}", e))?;
     }
     if cdir.exists() {
-        std::fs::remove_dir_all(&cdir).map_err(|e| format!(".gus temizlenemedi: {}", e))?;
+        std::fs::remove_dir_all(&cdir).map_err(|e| format!("Failed to clean .gus: {}", e))?;
     }
-    println!("Temizlendi: {} ve .gus/", manifest.out_dir);
+    println!("Cleaned: {} and .gus/", manifest.out_dir);
     Ok(())
 }
 
 pub fn run_cli() {
     let args: Vec<String> = std::env::args().collect();
     if let Err(e) = run_args(&args[1..], &std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))) {
-        eprintln!("gus hata: {}", e);
+        eprintln!("gus error: {}", e);
         process::exit(1);
     }
 }
@@ -743,10 +743,10 @@ pub fn run_args(args: &[String], cwd: &Path) -> Result<(), String> {
     }
     match args[0].as_str() {
         "new" => {
-            let name = args.get(1).ok_or("Proje adı belirtilmedi: gus new <ad>")?;
+            let name = args.get(1).ok_or("Missing project name: gus new <name>")?;
             let dir = cwd.join(name);
             create_project(&dir, name)?;
-            println!("Oluşturuldu: {} (LLVM backend, Gus.toml)", dir.display());
+            println!("Created: {} (LLVM backend, Gus.toml)", dir.display());
             Ok(())
         }
         "init" => {
@@ -757,11 +757,11 @@ pub fn run_args(args: &[String], cwd: &Path) -> Result<(), String> {
                 .to_string();
             let toml_path = cwd.join("Gus.toml");
             if toml_path.exists() {
-                return Err("Bu dizinde zaten Gus.toml mevcut".to_string());
+                return Err("Gus.toml already exists in this directory".to_string());
             }
             std::fs::write(&toml_path, default_gus_toml(&name))
-                .map_err(|e| format!("Gus.toml yazılamadı: {}", e))?;
-            println!("Başlatıldı: {}", toml_path.display());
+                .map_err(|e| format!("Failed to write Gus.toml: {}", e))?;
+            println!("Initialized: {}", toml_path.display());
             Ok(())
         }
         "build" => {
@@ -905,7 +905,7 @@ pub fn run_args(args: &[String], cwd: &Path) -> Result<(), String> {
             print_help();
             Ok(())
         }
-        other => Err(format!("Bilinmeyen gus komutu: '{}'\nYardım: gus help", other)),
+        other => Err(format!("Unknown gus command: '{}'\nHelp: gus help", other)),
     }
 }
 
@@ -913,23 +913,23 @@ fn print_help() {
     println!(
         r#"gus 0.5.0 — Muss Native Project & Build System (LLVM 19 Backend)
 
-Kullanım:
-  gus new <ad>                Yeni Muss projesi oluşturur (Gus.toml + src/ + tests/)
-  gus init                    Mevcut dizinde Gus.toml başlatır
-  gus build [seçenekler]      Artımlı (cached) derleme yapar
-  gus run [seçenekler] [-- <argümanlar>]  Derler ve çalıştırır
-  gus test [--overboost] [filtre]         tests/*.muss testlerini paralel derleyip çalıştırır
-  gus check                   Meta ve tip kontrolü yapar
-  gus emit-ir [--overboost]   Hedefin saf LLVM 19 IR çıktısını yazar
-  gus bench [--iters=3]       Boost/Overboost kıyaslaması çalıştırır
-  gus clean                   build/ ve .gus/ önbelleğini temizler
-  gus info                    Proje, hedef, bağımlılık ve LLVM araç bilgilerini gösterir
-  gus task <ad>               Gus.toml [scripts] görevini çalıştırır
+Usage:
+  gus new <name>                 Create a new Muss project (Gus.toml + src/ + tests/)
+  gus init                       Initialize Gus.toml in the current directory
+  gus build [options]            Incremental (cached) build
+  gus run [options] [-- <args>]  Build and run the target binary
+  gus test [--overboost] [filter] Compile and run tests/*.muss in parallel
+  gus check                      Run meta, type, and MACC checks
+  gus emit-ir [--overboost]      Print pure LLVM 19 IR for the target
+  gus bench [--iters=3]          Run Boost/Overboost benchmarks
+  gus clean                      Remove build/ and .gus/ cache
+  gus info                       Show package, targets, dependencies, and LLVM tools
+  gus task <name>                Run a command from Gus.toml [scripts]
   gus version
 
-Derleme seçenekleri:
-  --release | --overboost (-O!) | --turbo (-O!!) | --profile=<ad>
-  --backend=llvm|c   -j <N>   --shards=<N>   --bin=<ad>
+Build options:
+  --release | --overboost (-O!) | --turbo (-O!!) | --profile=<name>
+  --backend=llvm|c   -j <N>   --shards=<N>   --bin=<name>
   --force   --report   --keep-ir
 "#
     );

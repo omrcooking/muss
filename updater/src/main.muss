@@ -122,26 +122,26 @@ fn print_help():
     title = term.bold(term.cyan(f"Muss Updater v{CURRENT_VERSION}"))
     print(f"{title}  (repo: {default_repo()})")
     print("")
-    print("Kullanim:")
-    print("  muss-updater [secenekler]")
+    print("Usage:")
+    print("  muss-updater [options]")
     print("")
-    print("Modlar:")
-    print("  --check              GitHub Releases uzerinde yeni surum kontrol eder")
-    print("  --auto-check         Sessiz/onbellekli kontrol (muss her calistiginda cagirir)")
-    print("  --update             Yeni surumu indirip SHA-256 dogrulayarak gunceller")
-    print("  --publish            release/<tag>/ dosyalarini GitHub Releases'a yukler")
-    print("  --help, -h           Bu yardim mesajini gosterir")
-    print("  --version, -V        Surum bilgisini gosterir")
+    print("Modes:")
+    print("  --check              Check GitHub Releases for a newer version")
+    print("  --auto-check         Silent cached check (called on every muss run)")
+    print("  --update             Download, verify SHA-256, and update binaries")
+    print("  --publish            Upload release/<tag>/ assets to GitHub Releases")
+    print("  --help, -h           Show this help message")
+    print("  --version, -V        Show version info")
     print("")
-    print("Secenekler:")
-    print("  --repo=<owner/repo>  Hedef GitHub deposu (varsayilan: omrcooking/muss)")
-    print("  --prefix=<dizin>     Kurulum dizini (varsayilan: ~/.muss)")
-    print("  --tag=<vX.Y.Z>       Yayinlanacak surum etiketi (--publish icin)")
-    print("  --dist=<dizin>       Release dosyalari dizini (varsayilan: release/v0.5.0)")
-    print("  --ttl=<saniye>       Onbellek suresi (varsayilan: 3600)")
-    print("  --api-file=<dosya>   GitHub API JSON'unu dosyadan oku (cevrimdisi test)")
-    print("  -y, --yes            Onay sormadan devam et")
-    print("  --force              Ayni surum olsa bile yeniden indir")
+    print("Options:")
+    print("  --repo=<owner/repo>  Target GitHub repository (default: omrcooking/muss)")
+    print("  --prefix=<dir>       Install directory (default: ~/.muss)")
+    print("  --tag=<vX.Y.Z>       Release tag to publish (for --publish)")
+    print("  --dist=<dir>         Release assets directory (default: release/v0.5.0)")
+    print("  --ttl=<seconds>      Cache TTL in seconds (default: 3600)")
+    print("  --api-file=<file>    Read GitHub API JSON from file (offline testing)")
+    print("  -y, --yes            Skip confirmation prompt")
+    print("  --force              Re-download even if already up to date")
 
 fn lookup_checksum(sums_text: str, fname: str) -> str:
     lines = sums_text.split("\n")
@@ -170,41 +170,41 @@ fn cmd_auto_check(repo: str, prefix: str, api_file: str, ttl_sec: int):
         if len(latest) > 0:
             write_cache_tag(cpath, latest)
     if len(latest) > 0 and compare_semver(CURRENT_VERSION, latest) < 0:
-        io.eprintln(f"[muss-updater] Yeni surum mevcut: {latest} (mevcut: v{CURRENT_VERSION}) — Guncellemek icin: muss update")
+        io.eprintln(f"[muss-updater] Update available: {latest} (current: v{CURRENT_VERSION}) — Run: muss update")
 
 fn cmd_check(repo: str, prefix: str, api_file: str):
     term.enable_ansi()
-    log_info(f"GitHub Releases kontrol ediliyor: {repo}")
+    log_info(f"Checking GitHub Releases: {repo}")
     raw = fetch_latest_json(repo, api_file, 8)
     latest = extract_tag(raw)
     if len(latest) == 0:
-        log_warn(f"Release bilgisi alinamadi (cevrimdisi olabilir veya {repo} henuz release icermiyor).")
+        log_warn(f"Could not fetch release info (offline or {repo} has no releases yet).")
         return
     write_cache_tag(cache_path_for(prefix), latest)
     cmp = compare_semver(CURRENT_VERSION, latest)
     if cmp < 0:
-        print(f"  {term.yellow('[GUNCELLEME]')} Yeni surum bulundu: {term.bold(latest)} (mevcut: v{CURRENT_VERSION})")
-        print("  Guncellemek icin: muss update")
+        print(f"  {term.yellow('[UPDATE]')} New version available: {term.bold(latest)} (current: v{CURRENT_VERSION})")
+        print("  Run: muss update")
     else:
-        log_ok(f"Guncelsiniz! Mevcut: v{CURRENT_VERSION}, En son: {latest}")
+        log_ok(f"Up to date! Current: v{CURRENT_VERSION}, Latest: {latest}")
 
 fn cmd_update(repo: str, prefix: str, api_file: str, yes: bool, force: bool):
     term.enable_ansi()
-    log_info(f"Guncelleme kontrol ediliyor: {repo}")
+    log_info(f"Checking for updates: {repo}")
     raw = fetch_latest_json(repo, api_file, 10)
     latest = extract_tag(raw)
     if len(latest) == 0:
-        log_error(f"Release bilgisi alinamadi: https://github.com/{repo}/releases")
+        log_error(f"Could not fetch release info: https://github.com/{repo}/releases")
         os.exit(1)
     cmp = compare_semver(CURRENT_VERSION, latest)
     if cmp >= 0 and not force:
-        log_ok(f"Zaten guncelsiniz (v{CURRENT_VERSION}, en son: {latest}). Zorlamak icin --force kullanin.")
+        log_ok(f"Already up to date (v{CURRENT_VERSION}, latest: {latest}). Use --force to reinstall.")
         return
 
     if not yes:
-        ok = ask_yes_no(f"Yeni surum {latest} indirilsin ve '{prefix}' altina kurulsun mu? [E/h]: ", true)
+        ok = ask_yes_no(f"Download and install {latest} to '{prefix}'? [Y/n]: ", true)
         if not ok:
-            log_info("Guncelleme iptal edildi.")
+            log_info("Update cancelled.")
             return
 
     bin_dir = path.join(prefix, "bin")
@@ -224,18 +224,18 @@ fn cmd_update(repo: str, prefix: str, api_file: str, yes: bool, force: bool):
         new_path = dst + ".new"
         old_path = dst + ".old"
         url = f"{base_url}/{name}"
-        log_info(f"Indiriliyor: {name}")
+        log_info(f"Downloading: {name}")
         if not download_file(url, new_path):
-            log_warn(f"Indirilemedi (atlandi): {url}")
+            log_warn(f"Failed to download (skipped): {url}")
             continue
         expected_hash = lookup_checksum(sums_text, name)
         if len(expected_hash) > 0:
             actual_hash = crypto.sha256(fs.read_file(new_path))
             if actual_hash != expected_hash:
                 fs.remove_file(new_path)
-                log_error(f"SHA-256 uyusmazligi: {name} (beklenen={expected_hash}, gercek={actual_hash})")
+                log_error(f"SHA-256 mismatch: {name} (expected={expected_hash}, actual={actual_hash})")
                 os.exit(1)
-            log_ok(f"SHA-256 dogrulandi: {name}")
+            log_ok(f"SHA-256 verified: {name}")
         if fs.is_file(old_path):
             fs.remove_file(old_path)
         if fs.is_file(dst):
@@ -245,33 +245,33 @@ fn cmd_update(repo: str, prefix: str, api_file: str, yes: bool, force: bool):
                 os.exec(f"chmod +x \"{dst}\"")
             updated += 1
         else:
-            log_error(f"Yerine konulamadi: {dst}")
+            log_error(f"Failed to replace binary: {dst}")
             os.exit(1)
 
     if updated == 0:
-        log_error("Hicbir dosya guncellenemedi.")
+        log_error("No files were updated.")
         os.exit(1)
     write_cache_tag(cache_path_for(prefix), latest)
-    log_ok(f"Guncelleme tamamlandi: {updated} binary -> {latest}")
+    log_ok(f"Update complete: {updated} binaries -> {latest}")
 
 fn cmd_publish(repo: str, tag: str, dist_dir: str):
     term.enable_ansi()
     token = os.env_or("GITHUB_TOKEN", os.env_or("GH_TOKEN", ""))
     if len(token) == 0:
-        log_error("GITHUB_TOKEN (veya GH_TOKEN) ortam degiskeni tanimli degil.")
-        print("  Otomatik yuklemek icin:")
+        log_error("GITHUB_TOKEN (or GH_TOKEN) environment variable is not set.")
+        print("  To publish automatically:")
         print(f"    $env:GITHUB_TOKEN = \"ghp_...\"")
         print(f"    muss-updater.exe --publish --repo={repo} --tag={tag} --dist={dist_dir}")
-        print(f"  Veya '{dist_dir}' dosyalarini elle yukleyin:")
+        print(f"  Or upload '{dist_dir}' manually at:")
         print(f"    https://github.com/{repo}/releases/new?tag={tag}")
         os.exit(1)
 
     if not fs.is_dir(dist_dir):
-        log_error(f"Release dizini bulunamadi: {dist_dir}")
+        log_error(f"Release directory not found: {dist_dir}")
         os.exit(1)
 
     # First try creating the release; if it already exists, fetch by tag
-    payload = f"{{\"tag_name\":\"{tag}\",\"name\":\"Muss {tag}\",\"body\":\"Muss {tag} native LLVM 19 IR backend, gus build system, installer ve updater paketi.\",\"draft\":false,\"prerelease\":false}}"
+    payload = f"{{\"tag_name\":\"{tag}\",\"name\":\"Muss {tag}\",\"body\":\"Muss {tag} — native LLVM 19 IR backend, gus build system, macc code checker, installer, and updater.\",\"draft\":false,\"prerelease\":false}}"
     payload_file = path.join(os.temp_dir(), f"muss_rel_{os.pid()}.json")
     fs.write_file(payload_file, payload)
     create_cmd = f"{curl_bin()} -sS -X POST -H \"Authorization: Bearer {token}\" -H \"Accept: application/vnd.github+json\" -H \"User-Agent: muss-updater/{CURRENT_VERSION}\" --data-binary \"@{payload_file}\" \"https://api.github.com/repos/{repo}/releases\""
@@ -283,10 +283,10 @@ fn cmd_publish(repo: str, tag: str, dist_dir: str):
         resp = os.exec_output(get_cmd)
         rel_id = json.get(resp, "id").trim()
     if len(rel_id) == 0 or parse_int_prefix(rel_id) <= 0:
-        log_error(f"GitHub release olusturulamadi/bulunamadi: {resp}")
+        log_error(f"Failed to create/find GitHub release: {resp}")
         os.exit(1)
 
-    log_ok(f"Release hazir: {repo} {tag} (id={rel_id})")
+    log_ok(f"Release ready: {repo} {tag} (id={rel_id})")
     entries = fs.list_dir(dist_dir)
     uploaded = 0
     for name in entries:
@@ -295,13 +295,13 @@ fn cmd_publish(repo: str, tag: str, dist_dir: str):
             continue
         upload_url = f"https://uploads.github.com/repos/{repo}/releases/{rel_id}/assets?name={name}"
         up_cmd = f"{curl_bin()} -fsSL -X POST -H \"Authorization: Bearer {token}\" -H \"Content-Type: application/octet-stream\" -H \"User-Agent: muss-updater/{CURRENT_VERSION}\" --data-binary \"@{fpath}\" \"{upload_url}\""
-        log_info(f"Yukleniyor: {name}")
+        log_info(f"Uploading: {name}")
         if os.exec(up_cmd) == 0:
             uploaded += 1
-            log_ok(f"Yuklendi: {name}")
+            log_ok(f"Uploaded: {name}")
         else:
-            log_warn(f"Yuklenemedi (zaten mevcut olabilir): {name}")
-    log_ok(f"Yayin tamamlandi ({uploaded} dosya) -> https://github.com/{repo}/releases/tag/{tag}")
+            log_warn(f"Failed to upload (may already exist): {name}")
+    log_ok(f"Published ({uploaded} files) -> https://github.com/{repo}/releases/tag/{tag}")
 
 fn run_updater():
     if cli_has_flag("--help") or cli_has_flag("-h"):

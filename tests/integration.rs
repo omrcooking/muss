@@ -1125,7 +1125,7 @@ fn test_muss_updater_dogfood() {
         .output()
         .unwrap();
     assert!(chk_same.status.success());
-    assert!(String::from_utf8_lossy(&chk_same.stdout).contains("Guncelsiniz"));
+    assert!(String::from_utf8_lossy(&chk_same.stdout).contains("Up to date"));
 
     // 4. --auto-check must notify ONLY on stderr and write cache
     let ac1 = Command::new(&upd_exe)

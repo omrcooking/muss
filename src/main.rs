@@ -151,15 +151,15 @@ fn cmd_update(args: &[String]) -> Result<(), String> {
 
 fn print_help() {
     println!(
-        r#"Muss 0.5.0 — Native LLVM IR Backend, Pythonic, Meta-First, Overboost Programlama Dili
+        r#"Muss 0.5.0 — Pythonic, Meta-First, Native LLVM 19 IR Programming Language
 
-Kullanım:
-  muss build   <dosya.muss | klasör/>... [-o <çıktı>] [--backend=llvm|c] [-j <N>] [--shards=<N>] [--boost=0|1|2|ultra] [--overboost | -O!] [--turbo] [--strict] [--no-macc] [--no-lto] [--cc=gcc|clang] [--report] [--keep-ir] [--keep-c]
-  muss run     <dosya.muss> [--backend=llvm|c] [-j <N>] [--shards=<N>] [--boost=0|1|2|ultra] [--overboost | -O!] [--turbo] [--strict] [--no-macc] [--no-lto] [--cc=gcc|clang] [--report] [-- <argümanlar>]
-  muss check   <dosya.muss> [--overboost | --turbo]
-  muss emit-ir <dosya.muss> [--overboost | --turbo]
-  muss emit-c  <dosya.muss> [--overboost | --turbo]
-  muss bench   <dosya.muss> [--iters=3] [--cc=gcc|clang]
+Usage:
+  muss build   <file.muss | dir/>... [-o <out>] [--backend=llvm|c] [-j <N>] [--shards=<N>] [--boost=0|1|2|ultra] [--overboost | -O!] [--turbo] [--strict] [--no-macc] [--no-lto] [--cc=gcc|clang] [--report] [--keep-ir] [--keep-c]
+  muss run     <file.muss> [--backend=llvm|c] [-j <N>] [--shards=<N>] [--boost=0|1|2|ultra] [--overboost | -O!] [--turbo] [--strict] [--no-macc] [--no-lto] [--cc=gcc|clang] [--report] [-- <args>]
+  muss check   <file.muss> [--overboost | --turbo]
+  muss emit-ir <file.muss> [--overboost | --turbo]
+  muss emit-c  <file.muss> [--overboost | --turbo]
+  muss bench   <file.muss> [--iters=3] [--cc=gcc|clang]
   muss update  [--check | -y | --force]
   muss repl
   muss version
@@ -407,7 +407,7 @@ fn cmd_check(args: &[String]) -> Result<(), String> {
     let (_, meta_stats, opt_stats, _) =
         driver::compile_source_to_c(&source, &path, opts.opt_level, true)?;
     println!(
-        "OK: {} (MACC: TEMİZ | meta çağrı: {}, sabit: {}, derive: {}, assert: {}, fold: {}, prop: {}, güç-ind: {}, LICM: {})",
+        "OK: {} (MACC: CLEAN | meta calls: {}, consts: {}, derives: {}, asserts: {}, fold: {}, prop: {}, strength: {}, LICM: {})",
         path.display(),
         meta_stats.meta_calls_evaluated,
         meta_stats.meta_consts_baked,

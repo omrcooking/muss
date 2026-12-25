@@ -65,8 +65,8 @@ impl MaccReport {
         };
         for d in &self.diagnostics {
             let (sev_color, sev_label) = match d.severity {
-                Severity::Error => (red, "HATA"),
-                Severity::Warning => (yellow, "UYARI"),
+                Severity::Error => (red, "ERROR"),
+                Severity::Warning => (yellow, "WARN"),
             };
             writeln!(
                 out,
@@ -78,13 +78,13 @@ impl MaccReport {
             )
             .unwrap();
             if !d.hint.is_empty() {
-                writeln!(out, "      {cyan}ipucu:{reset} {}", d.hint).unwrap();
+                writeln!(out, "      {cyan}hint:{reset} {}", d.hint).unwrap();
             }
         }
         if !self.has_errors() {
             writeln!(
                 out,
-                "{bold}{green}MACC: TEMİZ [{}/100]{reset} {} ({} fonksiyon, {} struct, {} kontrol, {} uyarı)",
+                "{bold}{green}MACC: CLEAN [{}/100]{reset} {} ({} functions, {} structs, {} checks, {} warnings)",
                 self.score(),
                 self.file.display(),
                 self.functions_checked,
@@ -96,7 +96,7 @@ impl MaccReport {
         } else {
             writeln!(
                 out,
-                "{bold}{red}MACC: BAŞARISIZ [0/100]{reset} {} ({} hata, {} uyarı, {} kontrol)",
+                "{bold}{red}MACC: FAILED [0/100]{reset} {} ({} errors, {} warnings, {} checks)",
                 self.file.display(),
                 self.error_count(),
                 self.warning_count(),
@@ -155,26 +155,26 @@ fn json_escape(s: &str) -> String {
 
 pub fn all_rules() -> &'static [(&'static str, &'static str, &'static str)] {
     &[
-        ("MACC-E001", "error", "Dizi/liste/string sınır dışı bellek erişimi (ve overboost negatif indeks)"),
-        ("MACC-E002", "error", "none değer üzerinde indeksleme, alan erişimi veya metot çağrısı"),
-        ("MACC-E003", "error", "Kesinlikle boş olduğu bilinen listede .pop() veya indeksleme"),
-        ("MACC-E004", "error", "Geçersiz @align(N) struct hizalaması (1..=4096 ve 2'nin kuvveti olmalı)"),
-        ("MACC-E005", "error", "Çıkış koşulu olmayan sonsuz özyineleme (stack overflow riski)"),
-        ("MACC-E006", "error", "Sıfıra bölme veya sıfıra göre mod alma (/, //, %, /=, //=, %=)"),
-        ("MACC-E007", "error", "Tanımsız bit kaydırma sayısı (<< veya >> için < 0 ya da >= 64)"),
-        ("MACC-E008", "error", "Değer döndürmesi gereken fonksiyon/metotta eksik return yolu"),
-        ("MACC-E009", "error", "Döngü dışında break veya continue kullanımı"),
-        ("MACC-E010", "error", "@parallel döngüsünde veri yarışı (data race), return veya break"),
-        ("MACC-E011", "error", "Değişmez (self) struct metodunda self alan/koleksiyon mutasyonu"),
-        ("MACC-E012", "error", "@pure fonksiyon içinde yan etki (I/O, rastgelelik, global yazım)"),
-        ("MACC-E013", "error", "Çıkışsız sonsuz 'while true:' döngüsü"),
-        ("MACC-E014", "error", "Overboost UB: @assume(false) veya sabit 0 varsayımı"),
-        ("MACC-E015", "error", "finally bloğu içinde doğrudan return (istisnayı yutar)"),
-        ("MACC-W001", "warning", "Erişilemeyen (unreachable) kod"),
-        ("MACC-W002", "warning", "Değişkenin kendisiyle karşılaştırılması (x == x vb.)"),
-        ("MACC-W003", "warning", "Sabit if koşulu (if true / if false)"),
-        ("MACC-W004", "warning", "Boş except bloğu (hatayı sessizce yutar)"),
-        ("MACC-W005", "warning", "Kullanılmayan saf ifade deyimi"),
+        ("MACC-E001", "error", "Out-of-bounds list/string index (or negative index in overboost)"),
+        ("MACC-E002", "error", "Indexing, field access, or method call on none"),
+        ("MACC-E003", "error", "Calling .pop() or indexing a provably empty list"),
+        ("MACC-E004", "error", "Invalid @align(N) struct alignment (must be power of two in 1..=4096)"),
+        ("MACC-E005", "error", "Unconditional infinite recursion (stack overflow risk)"),
+        ("MACC-E006", "error", "Division or modulo by zero (/, //, %, /=, //=, %=)"),
+        ("MACC-E007", "error", "Undefined bit shift amount (< 0 or >= 64)"),
+        ("MACC-E008", "error", "Missing return path in non-void function/method"),
+        ("MACC-E009", "error", "Stray break or continue outside a loop"),
+        ("MACC-E010", "error", "@parallel loop data race, direct break, or return"),
+        ("MACC-E011", "error", "Mutating self field/collection inside immutable self method"),
+        ("MACC-E012", "error", "Side effect (I/O, randomness, global write) inside @pure function"),
+        ("MACC-E013", "error", "Exitless infinite 'while true:' loop"),
+        ("MACC-E014", "error", "Overboost UB: @assume(false) or constant 0 assumption"),
+        ("MACC-E015", "error", "Direct return inside finally block (silently drops exceptions)"),
+        ("MACC-W001", "warning", "Unreachable code after terminating statement"),
+        ("MACC-W002", "warning", "Self-comparison (x == x, etc.)"),
+        ("MACC-W003", "warning", "Constant if condition (if true / if false)"),
+        ("MACC-W004", "warning", "Empty except block silently ignoring errors"),
+        ("MACC-W005", "warning", "Unused pure expression statement"),
     ]
 }
 

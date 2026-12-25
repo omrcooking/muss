@@ -143,7 +143,7 @@ fn prepare_program(
         let rep = macc::analyze(&prog, &type_info, source_path);
         if rep.has_errors() || (macc_strict && rep.warning_count() > 0) {
             return Err(format!(
-                "MACC doğrulama hatası — derleme engellendi:\n{}",
+                "MACC verification failed — build blocked:\n{}",
                 rep.format_human(false)
             ));
         }
@@ -820,27 +820,27 @@ pub fn build_batch(inputs: &[PathBuf], base_opts: &BuildOptions) -> Result<Batch
 }
 
 pub fn print_report(res: &BuildResult, opt_level: OptLevel) {
-    eprintln!("=== Muss Derleme Raporu [{}] ===", opt_level.label());
+    eprintln!("=== Muss Build Report [{}] ===", opt_level.label());
     eprintln!("  Backend      : {}", res.backend.label());
-    eprintln!("  MACC         : TEMİZ (0 hata, {} uyarı)", res.macc_warnings);
+    eprintln!("  MACC         : CLEAN (0 errors, {} warnings)", res.macc_warnings);
     eprintln!(
-        "  Çıktı        : {} ({:.1} KB)",
+        "  Output       : {} ({:.1} KB)",
         res.exe_path.display(),
         res.binary_size as f64 / 1024.0
     );
     eprintln!(
-        "  Derleme      : {:.1} ms",
+        "  Compile time : {:.1} ms",
         res.compile_time.as_secs_f64() * 1000.0
     );
     eprintln!(
-        "  Çekirdek     : {} thread | {} shard | AST-opt: {} thread | LTO: {}",
+        "  Parallelism  : {} threads | {} shards | AST-opt: {} threads | LTO: {}",
         res.jobs_used,
         res.shards_compiled,
         res.opt_stats.parallel_opt_threads,
-        if res.parallel_lto { "aktif" } else { "kapalı" }
+        if res.parallel_lto { "on" } else { "off" }
     );
     eprintln!(
-        "  Meta         : {} çağrı | {} sabit | {} derive | {} assert | {} when",
+        "  Meta         : {} calls | {} consts | {} derives | {} asserts | {} whens",
         res.meta_stats.meta_calls_evaluated,
         res.meta_stats.meta_consts_baked,
         res.meta_stats.derives_generated,
@@ -848,7 +848,7 @@ pub fn print_report(res: &BuildResult, opt_level: OptLevel) {
         res.meta_stats.meta_when_folded
     );
     eprintln!(
-        "  Optimizasyon : {} fold | {} prop | {} cebirsel | {} güç-ind | {} LICM | {} ölü kod | {} inline | {} unroll | {} TCO",
+        "  Optimizer    : {} fold | {} prop | {} algebraic | {} strength | {} LICM | {} dead | {} inline | {} unroll | {} TCO",
         res.opt_stats.constants_folded,
         res.opt_stats.constants_propagated,
         res.opt_stats.algebraic_simplifications,
@@ -860,7 +860,7 @@ pub fn print_report(res: &BuildResult, opt_level: OptLevel) {
         res.opt_stats.tail_calls_optimized
     );
     if res.type_info.uses_parallel {
-        eprintln!("  Paralel      : OpenMP aktif");
+        eprintln!("  Parallel     : OpenMP enabled");
     }
     eprintln!("================================================");
 }

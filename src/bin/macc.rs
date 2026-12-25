@@ -14,7 +14,7 @@ fn main() {
 
     match args[1].as_str() {
         "rules" => {
-            println!("=== MACC — Muss Advanced Code Checker Kuralları ===");
+            println!("=== MACC — Muss Advanced Code Checker Rules ===");
             for (code, sev, desc) in macc::all_rules() {
                 println!("  {:<10} [{:<7}] {}", code, sev, desc);
             }
@@ -32,19 +32,19 @@ fn print_help() {
     println!(
         r#"macc 0.5.0 — Muss Advanced Code Checker
 
-Kullanım:
-  macc <dosya.muss | klasör/>... [seçenekler]
-  macc check <dosya.muss | klasör/>... [seçenekler]
+Usage:
+  macc <file.muss | dir/>... [options]
+  macc check <file.muss | dir/>... [options]
   macc rules
   macc version
 
-Seçenekler:
-  --strict           Uyarıları da derleme hatası sayar (100/100 zorunlu)
-  --json             Çıktıyı JSON biçiminde üretir
-  --quiet            Temiz dosyaları gizler, yalnızca sorunları gösterir
-  --no-warnings      Uyarıları raporlama dışı bırakır
-  --overboost        Overboost kurallarıyla kontrol eder
-  --dep=ad=dizin     Ek modül/bağımlılık yolu ekler
+Options:
+  --strict           Treat warnings as compile errors (enforce 100/100)
+  --json             Output report as JSON
+  --quiet            Hide clean files and print only issues
+  --no-warnings      Suppress warning diagnostics
+  --overboost        Enable Overboost safety rules
+  --dep=name=dir     Add an extra module/dependency search path
 "#
     );
 }

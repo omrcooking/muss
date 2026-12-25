@@ -5,4 +5,4 @@ if (-not (Test-Path $vsix)) {
     python (Join-Path $PSScriptRoot "package_vsix.py")
 }
 code --install-extension $vsix --force
-Write-Host "Muss VS Code eklentisi kuruldu! VS Code icinde herhangi bir .muss dosyasini acabilirsin."
+Write-Host "Muss VS Code extension installed! Open any .muss file in VS Code to get started."
