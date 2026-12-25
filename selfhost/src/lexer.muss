@@ -1,0 +1,642 @@
+# Muss Self-Hosted Compiler — Module Merger & Indentation-Aware Lexer
+use fs
+use path
+
+# Token kinds
+meta const TK_EOF = 0
+meta const TK_NEWLINE = 1
+meta const TK_INDENT = 2
+meta const TK_DEDENT = 3
+meta const TK_IDENT = 4
+meta const TK_INT = 5
+meta const TK_FLOAT = 6
+meta const TK_STR = 7
+
+# Keywords
+meta const TK_FN = 10
+meta const TK_RETURN = 11
+meta const TK_IF = 12
+meta const TK_ELIF = 13
+meta const TK_ELSE = 14
+meta const TK_WHILE = 15
+meta const TK_FOR = 16
+meta const TK_IN = 17
+meta const TK_BREAK = 18
+meta const TK_CONTINUE = 19
+meta const TK_PASS = 20
+meta const TK_TRUE = 21
+meta const TK_FALSE = 22
+meta const TK_NONE = 23
+meta const TK_AND = 24
+meta const TK_OR = 25
+meta const TK_NOT = 26
+meta const TK_USE = 27
+meta const TK_META = 28
+meta const TK_CONST = 29
+meta const TK_OVERBOOST = 30
+meta const TK_MATCH = 31
+meta const TK_CASE = 32
+meta const TK_ASSERT = 33
+meta const TK_MUT = 34
+
+# Delimiters & punctuation
+meta const TK_LPAREN = 40
+meta const TK_RPAREN = 41
+meta const TK_LBRACKET = 42
+meta const TK_RBRACKET = 43
+meta const TK_LBRACE = 44
+meta const TK_RBRACE = 45
+meta const TK_COLON = 46
+meta const TK_COMMA = 47
+meta const TK_DOT = 48
+meta const TK_DOTDOT = 49
+meta const TK_DOTDOTEQ = 50
+meta const TK_ARROW = 51
+meta const TK_AT = 52
+meta const TK_SEMI = 53
+
+# Operators
+meta const TK_PLUS = 60
+meta const TK_MINUS = 61
+meta const TK_STAR = 62
+meta const TK_STARSTAR = 63
+meta const TK_SLASH = 64
+meta const TK_SLASHSLASH = 65
+meta const TK_PERCENT = 66
+meta const TK_EQ = 67
+meta const TK_EQEQ = 68
+meta const TK_NE = 69
+meta const TK_LT = 70
+meta const TK_LE = 71
+meta const TK_GT = 72
+meta const TK_GE = 73
+meta const TK_PLUSEQ = 74
+meta const TK_MINUSEQ = 75
+meta const TK_STAREQ = 76
+meta const TK_SLASHEQ = 77
+meta const TK_SLASHSLASHEQ = 78
+meta const TK_PERCENTEQ = 79
+meta const TK_AMP = 80
+meta const TK_PIPE = 81
+meta const TK_CARET = 82
+meta const TK_TILDE = 83
+meta const TK_SHL = 84
+meta const TK_SHR = 85
+
+fn is_alpha(ch: int) -> bool:
+    return (ch >= 65 and ch <= 90) or (ch >= 97 and ch <= 122) or ch == 95
+
+fn is_digit(ch: int) -> bool:
+    return ch >= 48 and ch <= 57
+
+fn is_alnum(ch: int) -> bool:
+    return is_alpha(ch) or is_digit(ch)
+
+fn is_hex_digit(ch: int) -> bool:
+    return is_digit(ch) or (ch >= 65 and ch <= 70) or (ch >= 97 and ch <= 102)
+
+fn keyword_kind(word: str) -> int:
+    if word == "fn":
+        return TK_FN
+    if word == "return":
+        return TK_RETURN
+    if word == "if":
+        return TK_IF
+    if word == "elif":
+        return TK_ELIF
+    if word == "else":
+        return TK_ELSE
+    if word == "while":
+        return TK_WHILE
+    if word == "for":
+        return TK_FOR
+    if word == "in":
+        return TK_IN
+    if word == "break":
+        return TK_BREAK
+    if word == "continue":
+        return TK_CONTINUE
+    if word == "pass":
+        return TK_PASS
+    if word == "true":
+        return TK_TRUE
+    if word == "false":
+        return TK_FALSE
+    if word == "none":
+        return TK_NONE
+    if word == "and":
+        return TK_AND
+    if word == "or":
+        return TK_OR
+    if word == "not":
+        return TK_NOT
+    if word == "use":
+        return TK_USE
+    if word == "meta":
+        return TK_META
+    if word == "const":
+        return TK_CONST
+    if word == "overboost":
+        return TK_OVERBOOST
+    if word == "match":
+        return TK_MATCH
+    if word == "case":
+        return TK_CASE
+    if word == "assert":
+        return TK_ASSERT
+    if word == "mut":
+        return TK_MUT
+    return TK_IDENT
+
+fn is_native_module(name: str) -> bool:
+    if name == "os" or name == "fs" or name == "path" or name == "io" or name == "sys":
+        return true
+    if name == "math" or name == "str" or name == "time" or name == "rand" or name == "boost":
+        return true
+    if name == "crypto" or name == "encoding" or name == "term" or name == "csv" or name == "json":
+        return true
+    return false
+
+fn emit_tok(kind: int, text: str, line: int):
+    g_tok_kind.push(kind)
+    g_tok_text.push(text)
+    g_tok_line.push(line)
+
+fn lex_escape(ch: int) -> str:
+    if ch == 110:
+        return "\n"
+    if ch == 114:
+        return "\r"
+    if ch == 116:
+        return "\t"
+    if ch == 92:
+        return "\\"
+    if ch == 34:
+        return "\""
+    if ch == 39:
+        return "'"
+    if ch == 48:
+        return chr(0)
+    return chr(ch)
+
+# Read a plain quoted string starting at pos (pointing to opening quote).
+# Updates g_lex_pos[0] to index after closing quote.
+fn scan_plain_str(src: str, slen: int, start_pos: int, quote: int, line: int) -> str:
+    p = start_pos + 1
+    parts: list[str] = []
+    cur_start = p
+    while p < slen:
+        ch = ord(src[p])
+        if ch == 92 and p + 1 < slen:
+            if p > cur_start:
+                parts.push(src[cur_start:p])
+            parts.push(lex_escape(ord(src[p + 1])))
+            p += 2
+            cur_start = p
+            continue
+        if ch == quote:
+            if p > cur_start:
+                parts.push(src[cur_start:p])
+            g_lex_pos[0] = p + 1
+            return parts.join("")
+        if ch == 10:
+            g_lex_line[0] = g_lex_line[0] + 1
+        p += 1
+    g_err[0] = "Line " + str(line) + ": unterminated string literal"
+    g_lex_pos[0] = p
+    return parts.join("")
+
+# Scan literal segment inside an f-string up to '{' or closing quote.
+# Returns 1 if stopped at '{', 0 if stopped at closing quote.
+fn scan_fstr_chunk(src: str, slen: int, quote: int, line: int) -> int:
+    p = g_lex_pos[0]
+    parts: list[str] = []
+    cur_start = p
+    while p < slen:
+        ch = ord(src[p])
+        if ch == 92 and p + 1 < slen:
+            if p > cur_start:
+                parts.push(src[cur_start:p])
+            parts.push(lex_escape(ord(src[p + 1])))
+            p += 2
+            cur_start = p
+            continue
+        if ch == 123:
+            if p + 1 < slen and ord(src[p + 1]) == 123:
+                if p > cur_start:
+                    parts.push(src[cur_start:p])
+                parts.push("{")
+                p += 2
+                cur_start = p
+                continue
+            if p > cur_start:
+                parts.push(src[cur_start:p])
+            g_lex_pos[0] = p + 1
+            emit_tok(TK_STR, parts.join(""), line)
+            return 1
+        if ch == 125 and p + 1 < slen and ord(src[p + 1]) == 125:
+            if p > cur_start:
+                parts.push(src[cur_start:p])
+            parts.push("}")
+            p += 2
+            cur_start = p
+            continue
+        if ch == quote:
+            if p > cur_start:
+                parts.push(src[cur_start:p])
+            g_lex_pos[0] = p + 1
+            emit_tok(TK_STR, parts.join(""), line)
+            return 0
+        if ch == 10:
+            g_lex_line[0] = g_lex_line[0] + 1
+        p += 1
+    g_err[0] = "Line " + str(line) + ": unterminated f-string literal"
+    g_lex_pos[0] = p
+    emit_tok(TK_STR, parts.join(""), line)
+    return 0
+
+fn lex_source(src: str) -> bool:
+    g_tok_kind.clear()
+    g_tok_text.clear()
+    g_tok_line.clear()
+    g_err[0] = ""
+
+    slen = len(src)
+    g_lex_pos[0] = 0
+    g_lex_line[0] = 1
+
+    indents: list[int] = [0]
+    paren_depth = 0
+    at_line_start = true
+
+    # Stack for active f-string interpolations: quote char + brace depth when entered
+    fstr_quotes: list[int] = []
+    fstr_braces: list[int] = []
+    brace_depth = 0
+
+    while g_lex_pos[0] < slen:
+        if len(g_err[0]) > 0:
+            return false
+
+        p = g_lex_pos[0]
+        line = g_lex_line[0]
+
+        if at_line_start and paren_depth == 0 and len(fstr_quotes) == 0:
+            col = 0
+            while p < slen:
+                c = ord(src[p])
+                if c == 32:
+                    col += 1
+                    p += 1
+                elif c == 9:
+                    col += 4
+                    p += 1
+                elif c == 13:
+                    p += 1
+                else:
+                    break
+            g_lex_pos[0] = p
+            if p >= slen:
+                break
+            c = ord(src[p])
+            if c == 10:
+                g_lex_pos[0] = p + 1
+                g_lex_line[0] = line + 1
+                continue
+            if c == 35:
+                while p < slen and ord(src[p]) != 10:
+                    p += 1
+                g_lex_pos[0] = p
+                continue
+            top = indents[len(indents) - 1]
+            if col > top:
+                indents.push(col)
+                emit_tok(TK_INDENT, "", line)
+            elif col < top:
+                while len(indents) > 1 and indents[len(indents) - 1] > col:
+                    indents.pop()
+                    emit_tok(TK_DEDENT, "", line)
+            at_line_start = false
+            continue
+
+        ch = ord(src[p])
+
+        # Skip horizontal whitespace & CR
+        if ch == 32 or ch == 9 or ch == 13:
+            g_lex_pos[0] = p + 1
+            continue
+
+        # Comment
+        if ch == 35:
+            while p < slen and ord(src[p]) != 10:
+                p += 1
+            g_lex_pos[0] = p
+            continue
+
+        # Newline
+        if ch == 10:
+            g_lex_pos[0] = p + 1
+            g_lex_line[0] = line + 1
+            if paren_depth == 0 and len(fstr_quotes) == 0:
+                n = len(g_tok_kind)
+                if n > 0 and g_tok_kind[n - 1] != TK_NEWLINE:
+                    emit_tok(TK_NEWLINE, "", line)
+                at_line_start = true
+            continue
+
+        # Closing brace terminating an active f-string expression
+        if ch == 125 and len(fstr_quotes) > 0:
+            target_b = fstr_braces[len(fstr_braces) - 1]
+            if brace_depth == target_b:
+                fq = fstr_quotes[len(fstr_quotes) - 1]
+                emit_tok(TK_RPAREN, ")", line)
+                emit_tok(TK_PLUS, "+", line)
+                g_lex_pos[0] = p + 1
+                has_more = scan_fstr_chunk(src, slen, fq, line)
+                if has_more == 1:
+                    emit_tok(TK_PLUS, "+", line)
+                    emit_tok(TK_IDENT, "str", line)
+                    emit_tok(TK_LPAREN, "(", line)
+                else:
+                    emit_tok(TK_RPAREN, ")", line)
+                    fstr_quotes.pop()
+                    fstr_braces.pop()
+                continue
+
+        # f-string literal: f"..." or f'...'
+        if ch == 102 and p + 1 < slen:
+            nq = ord(src[p + 1])
+            if nq == 34 or nq == 39:
+                emit_tok(TK_LPAREN, "(", line)
+                g_lex_pos[0] = p + 2
+                has_more = scan_fstr_chunk(src, slen, nq, line)
+                if has_more == 1:
+                    emit_tok(TK_PLUS, "+", line)
+                    emit_tok(TK_IDENT, "str", line)
+                    emit_tok(TK_LPAREN, "(", line)
+                    fstr_quotes.push(nq)
+                    fstr_braces.push(brace_depth)
+                else:
+                    emit_tok(TK_RPAREN, ")", line)
+                continue
+
+        # Plain string literal
+        if ch == 34 or ch == 39:
+            val = scan_plain_str(src, slen, p, ch, line)
+            emit_tok(TK_STR, val, line)
+            continue
+
+        # Identifier or keyword
+        if is_alpha(ch):
+            start = p
+            p += 1
+            while p < slen and is_alnum(ord(src[p])):
+                p += 1
+            word = src[start:p]
+            g_lex_pos[0] = p
+            emit_tok(keyword_kind(word), word, line)
+            continue
+
+        # Number literal (int / hex / float)
+        if is_digit(ch):
+            start = p
+            if ch == 48 and p + 1 < slen and (ord(src[p + 1]) == 120 or ord(src[p + 1]) == 88):
+                p += 2
+                while p < slen and is_hex_digit(ord(src[p])):
+                    p += 1
+                g_lex_pos[0] = p
+                emit_tok(TK_INT, src[start:p], line)
+                continue
+            is_flt = false
+            while p < slen and is_digit(ord(src[p])):
+                p += 1
+            if p + 1 < slen and ord(src[p]) == 46 and is_digit(ord(src[p + 1])):
+                is_flt = true
+                p += 1
+                while p < slen and is_digit(ord(src[p])):
+                    p += 1
+            if p < slen and (ord(src[p]) == 101 or ord(src[p]) == 69):
+                is_flt = true
+                p += 1
+                if p < slen and (ord(src[p]) == 43 or ord(src[p]) == 45):
+                    p += 1
+                while p < slen and is_digit(ord(src[p])):
+                    p += 1
+            g_lex_pos[0] = p
+            if is_flt:
+                emit_tok(TK_FLOAT, src[start:p], line)
+            else:
+                emit_tok(TK_INT, src[start:p], line)
+            continue
+
+        # Multi-character operators
+        c2 = ord(src[p + 1]) if p + 1 < slen else 0
+        c3 = ord(src[p + 2]) if p + 2 < slen else 0
+
+        if ch == 46 and c2 == 46 and c3 == 61:
+            emit_tok(TK_DOTDOTEQ, "..=", line)
+            g_lex_pos[0] = p + 3
+            continue
+        if ch == 46 and c2 == 46:
+            emit_tok(TK_DOTDOT, "..", line)
+            g_lex_pos[0] = p + 2
+            continue
+        if ch == 45 and c2 == 62:
+            emit_tok(TK_ARROW, "->", line)
+            g_lex_pos[0] = p + 2
+            continue
+        if ch == 42 and c2 == 42:
+            emit_tok(TK_STARSTAR, "**", line)
+            g_lex_pos[0] = p + 2
+            continue
+        if ch == 47 and c2 == 47 and c3 == 61:
+            emit_tok(TK_SLASHSLASHEQ, "//=", line)
+            g_lex_pos[0] = p + 3
+            continue
+        if ch == 47 and c2 == 47:
+            emit_tok(TK_SLASHSLASH, "//", line)
+            g_lex_pos[0] = p + 2
+            continue
+        if ch == 61 and c2 == 61:
+            emit_tok(TK_EQEQ, "==", line)
+            g_lex_pos[0] = p + 2
+            continue
+        if ch == 33 and c2 == 61:
+            emit_tok(TK_NE, "!=", line)
+            g_lex_pos[0] = p + 2
+            continue
+        if ch == 60 and c2 == 61:
+            emit_tok(TK_LE, "<=", line)
+            g_lex_pos[0] = p + 2
+            continue
+        if ch == 62 and c2 == 61:
+            emit_tok(TK_GE, ">=", line)
+            g_lex_pos[0] = p + 2
+            continue
+        if ch == 60 and c2 == 60:
+            emit_tok(TK_SHL, "<<", line)
+            g_lex_pos[0] = p + 2
+            continue
+        if ch == 62 and c2 == 62:
+            emit_tok(TK_SHR, ">>", line)
+            g_lex_pos[0] = p + 2
+            continue
+        if ch == 43 and c2 == 61:
+            emit_tok(TK_PLUSEQ, "+=", line)
+            g_lex_pos[0] = p + 2
+            continue
+        if ch == 45 and c2 == 61:
+            emit_tok(TK_MINUSEQ, "-=", line)
+            g_lex_pos[0] = p + 2
+            continue
+        if ch == 42 and c2 == 61:
+            emit_tok(TK_STAREQ, "*=", line)
+            g_lex_pos[0] = p + 2
+            continue
+        if ch == 47 and c2 == 61:
+            emit_tok(TK_SLASHEQ, "/=", line)
+            g_lex_pos[0] = p + 2
+            continue
+        if ch == 37 and c2 == 61:
+            emit_tok(TK_PERCENTEQ, "%=", line)
+            g_lex_pos[0] = p + 2
+            continue
+
+        # Single-character tokens
+        g_lex_pos[0] = p + 1
+        if ch == 40:
+            paren_depth += 1
+            emit_tok(TK_LPAREN, "(", line)
+        elif ch == 41:
+            if paren_depth > 0:
+                paren_depth -= 1
+            emit_tok(TK_RPAREN, ")", line)
+        elif ch == 91:
+            paren_depth += 1
+            emit_tok(TK_LBRACKET, "[", line)
+        elif ch == 93:
+            if paren_depth > 0:
+                paren_depth -= 1
+            emit_tok(TK_RBRACKET, "]", line)
+        elif ch == 123:
+            paren_depth += 1
+            brace_depth += 1
+            emit_tok(TK_LBRACE, "{", line)
+        elif ch == 125:
+            if paren_depth > 0:
+                paren_depth -= 1
+            if brace_depth > 0:
+                brace_depth -= 1
+            emit_tok(TK_RBRACE, "}", line)
+        elif ch == 58:
+            emit_tok(TK_COLON, ":", line)
+        elif ch == 44:
+            emit_tok(TK_COMMA, ",", line)
+        elif ch == 46:
+            emit_tok(TK_DOT, ".", line)
+        elif ch == 64:
+            emit_tok(TK_AT, "@", line)
+        elif ch == 59:
+            emit_tok(TK_SEMI, ";", line)
+        elif ch == 43:
+            emit_tok(TK_PLUS, "+", line)
+        elif ch == 45:
+            emit_tok(TK_MINUS, "-", line)
+        elif ch == 42:
+            emit_tok(TK_STAR, "*", line)
+        elif ch == 47:
+            emit_tok(TK_SLASH, "/", line)
+        elif ch == 37:
+            emit_tok(TK_PERCENT, "%", line)
+        elif ch == 61:
+            emit_tok(TK_EQ, "=", line)
+        elif ch == 60:
+            emit_tok(TK_LT, "<", line)
+        elif ch == 62:
+            emit_tok(TK_GT, ">", line)
+        elif ch == 38:
+            emit_tok(TK_AMP, "&", line)
+        elif ch == 124:
+            emit_tok(TK_PIPE, "|", line)
+        elif ch == 94:
+            emit_tok(TK_CARET, "^", line)
+        elif ch == 126:
+            emit_tok(TK_TILDE, "~", line)
+        else:
+            g_err[0] = "Line " + str(line) + ": unexpected character '" + chr(ch) + "'"
+            return false
+
+    n = len(g_tok_kind)
+    if n > 0 and g_tok_kind[n - 1] != TK_NEWLINE and g_tok_kind[n - 1] != TK_DEDENT:
+        emit_tok(TK_NEWLINE, "", g_lex_line[0])
+    while len(indents) > 1:
+        indents.pop()
+        emit_tok(TK_DEDENT, "", g_lex_line[0])
+    emit_tok(TK_EOF, "", g_lex_line[0])
+    return true
+
+# Flat module merger: resolves `use "./rel.muss"` lines while preserving entry top-level code.
+# Imported modules keep only `use`, `meta const`, and `fn` blocks (matching src/loader.rs).
+fn load_file_merged(entry_path: str, is_root: bool, visited: map[str, int]) -> bool:
+    norm = path.normalize(entry_path)
+    if visited.has(norm):
+        return true
+    if not fs.is_file(norm):
+        g_err[0] = "File not found: " + norm
+        return false
+    visited[norm] = 1
+
+    text = fs.read_file(norm)
+    base_dir = path.dirname(norm)
+    lines = text.split("\n")
+    in_fn = false
+
+    for raw in lines:
+        ln = raw
+        if len(ln) > 0 and ord(ln[len(ln) - 1]) == 13:
+            ln = ln[0:len(ln) - 1]
+        trimmed = ln.trim()
+        if len(trimmed) == 0 or trimmed.starts_with("#"):
+            if is_root or in_fn:
+                g_merged_lines.push(ln)
+            continue
+
+        is_top = (ord(ln[0]) != 32 and ord(ln[0]) != 9)
+        if is_top:
+            in_fn = false
+            if trimmed.starts_with("use \"") or trimmed.starts_with("use '"):
+                q = ord(trimmed[4])
+                rest = trimmed[5:len(trimmed)]
+                end_q = rest.index_of(chr(q))
+                if end_q >= 0:
+                    rel = rest[0:end_q]
+                    sub_path = path.join(base_dir, rel)
+                    if not load_file_merged(sub_path, false, visited):
+                        return false
+                    continue
+            if trimmed.starts_with("use "):
+                mod_name = trimmed[4:len(trimmed)].trim()
+                if is_native_module(mod_name):
+                    g_modules[mod_name] = 1
+                continue
+            if not is_root:
+                if trimmed.starts_with("fn "):
+                    in_fn = true
+                    g_merged_lines.push(ln)
+                elif trimmed.starts_with("meta const "):
+                    g_merged_lines.push(ln)
+                continue
+            g_merged_lines.push(ln)
+        else:
+            if is_root or in_fn:
+                g_merged_lines.push(ln)
+    return true
+
+fn load_and_lex(entry_path: str) -> bool:
+    g_modules.clear()
+    visited: map[str, int] = {}
+    g_merged_lines.clear()
+    if not load_file_merged(entry_path, true, visited):
+        return false
+    merged = g_merged_lines.join("\n") + "\n"
+    return lex_source(merged)

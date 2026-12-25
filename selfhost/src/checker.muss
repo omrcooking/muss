@@ -1,0 +1,452 @@
+# Muss Self-Hosted Compiler — Type Checker & Core MACC Safety Gate
+
+fn list_elem_ty(t: str) -> str:
+    if t.starts_with("list[") and t.ends_with("]"):
+        return t[5:len(t) - 1]
+    return "int"
+
+fn map_key_ty(t: str) -> str:
+    if t.starts_with("map[") and t.ends_with("]"):
+        inner = t[4:len(t) - 1]
+        c = inner.index_of(",")
+        if c >= 0:
+            return inner[0:c].trim()
+    return "str"
+
+fn map_val_ty(t: str) -> str:
+    if t.starts_with("map[") and t.ends_with("]"):
+        inner = t[4:len(t) - 1]
+        c = inner.index_of(",")
+        if c >= 0:
+            return inner[c + 1:len(inner)].trim()
+    return "int"
+
+fn is_list_ty(t: str) -> bool:
+    return t.starts_with("list[")
+
+fn is_map_ty(t: str) -> bool:
+    return t.starts_with("map[")
+
+fn split_assign_ss(ss: str, part: int) -> str:
+    p1 = ss.index_of("|")
+    if p1 < 0:
+        return ss if part == 0 else ""
+    if part == 0:
+        return ss[0:p1]
+    rest = ss[p1 + 1:len(ss)]
+    p2 = rest.index_of("|")
+    if p2 < 0:
+        return rest if part == 1 else ""
+    if part == 1:
+        return rest[0:p2]
+    return rest[p2 + 1:len(rest)]
+
+fn lookup_var_ty(locals: map[str, str], name: str) -> str:
+    if locals.has(name):
+        return locals.get_or(name, "")
+    if g_gv_ty.has(name):
+        return g_gv_ty.get_or(name, "")
+    if g_mc_ty.has(name):
+        return g_mc_ty.get_or(name, "")
+    return ""
+
+fn mod_fn_ret(mod_name: str, fn_name: str) -> str:
+    if mod_name == "os":
+        if fn_name == "is_windows" or fn_name == "is_macos" or fn_name == "is_linux" or fn_name == "is_unix" or fn_name == "chdir" or fn_name == "set_env":
+            return "bool"
+        if fn_name == "pid" or fn_name == "cpu_count" or fn_name == "exec":
+            return "int"
+        if fn_name == "exit":
+            return "void"
+        if fn_name == "args":
+            return "list[str]"
+        return "str"
+    if mod_name == "fs":
+        if fn_name == "exists" or fn_name == "is_file" or fn_name == "is_dir" or fn_name == "write_file" or fn_name == "append_file" or fn_name == "remove_file" or fn_name == "mkdir" or fn_name == "mkdir_all" or fn_name == "rmdir" or fn_name == "rename" or fn_name == "copy_file" or fn_name == "write_lines":
+            return "bool"
+        if fn_name == "file_size":
+            return "int"
+        if fn_name == "list_dir" or fn_name == "read_lines":
+            return "list[str]"
+        return "str"
+    if mod_name == "path":
+        if fn_name == "is_abs":
+            return "bool"
+        return "str"
+    if mod_name == "sys":
+        if fn_name == "args":
+            return "list[str]"
+        if fn_name == "exit":
+            return "void"
+        return "str"
+    if mod_name == "crypto":
+        if fn_name == "crc32" or fn_name == "fnv1a":
+            return "int"
+        return "str"
+    if mod_name == "term":
+        if fn_name == "enable_ansi" or fn_name == "is_tty":
+            return "bool"
+        return "str"
+    if mod_name == "time":
+        if fn_name == "now_ms" or fn_name == "now_us":
+            return "float"
+        if fn_name == "now_ns" or fn_name == "epoch_sec":
+            return "int"
+        return "str"
+    if mod_name == "io":
+        if fn_name == "read_line":
+            return "str"
+        return "void"
+    if mod_name == "math":
+        if fn_name == "gcd" or fn_name == "lcm":
+            return "int"
+        if fn_name == "is_nan" or fn_name == "is_inf" or fn_name == "is_prime":
+            return "bool"
+        return "float"
+    if mod_name == "encoding":
+        return "str"
+    if mod_name == "csv":
+        if fn_name == "parse_line":
+            return "list[str]"
+        return "str"
+    if mod_name == "json":
+        if fn_name == "is_valid":
+            return "bool"
+        if fn_name == "parse_map":
+            return "map[str,str]"
+        return "str"
+    return "int"
+
+fn str_method_ret(mname: str) -> str:
+    if mname == "len" or mname == "index_of":
+        return "int"
+    if mname == "contains" or mname == "starts_with" or mname == "ends_with":
+        return "bool"
+    if mname == "split":
+        return "list[str]"
+    return "str"
+
+fn list_method_ret(lty: str, mname: str) -> str:
+    if mname == "len":
+        return "int"
+    if mname == "contains" or mname == "is_empty":
+        return "bool"
+    if mname == "join":
+        return "str"
+    if mname == "pop":
+        return list_elem_ty(lty)
+    return "void"
+
+fn map_method_ret(mty: str, mname: str) -> str:
+    if mname == "len":
+        return "int"
+    if mname == "has" or mname == "contains":
+        return "bool"
+    if mname == "get_or":
+        return map_val_ty(mty)
+    if mname == "keys":
+        return "list[" + map_key_ty(mty) + "]"
+    return "void"
+
+fn check_expr(eid: int, locals: map[str, str], is_global: bool) -> str:
+    if eid < 0:
+        return "void"
+    k = g_ek[eid]
+    ln = g_eline[eid]
+    ty = "int"
+
+    if k == EX_INT:
+        ty = "int"
+    elif k == EX_FLOAT:
+        ty = "float"
+    elif k == EX_BOOL:
+        ty = "bool"
+    elif k == EX_STR:
+        ty = "str"
+    elif k == EX_NONE:
+        ty = "void"
+    elif k == EX_IDENT:
+        name = g_es[eid]
+        found = lookup_var_ty(locals, name)
+        if len(found) > 0:
+            ty = found
+        elif g_fn_ret_map.has(name):
+            ty = "fn"
+        else:
+            g_err[0] = "Line " + str(ln) + ": undefined variable '" + name + "'"
+            ty = "int"
+    elif k == EX_UNARY:
+        op = g_es[eid]
+        sub_ty = check_expr(g_ea[eid], locals, is_global)
+        if op == "not":
+            ty = "bool"
+        elif op == "~":
+            ty = "int"
+        else:
+            ty = sub_ty
+    elif k == EX_BINARY:
+        op = g_es[eid]
+        lt = check_expr(g_ea[eid], locals, is_global)
+        rt = check_expr(g_eb[eid], locals, is_global)
+        # MACC-E006: constant division / modulo by zero
+        if op == "/" or op == "//" or op == "%":
+            re = g_eb[eid]
+            if g_ek[re] == EX_INT and g_ei[re] == 0:
+                g_err[0] = "MACC-E006 Line " + str(ln) + ": division or modulo by zero"
+        if op == "==" or op == "!=" or op == "<" or op == "<=" or op == ">" or op == ">=" or op == "and" or op == "or" or op == "in" or op == "not in":
+            ty = "bool"
+        elif op == "/":
+            ty = "float"
+        elif op == "+" and (lt == "str" or rt == "str"):
+            ty = "str"
+        elif lt == "float" or rt == "float":
+            ty = "float"
+        else:
+            ty = lt
+    elif k == EX_TERNARY:
+        tt = check_expr(g_ea[eid], locals, is_global)
+        check_expr(g_eb[eid], locals, is_global)
+        et = check_expr(g_ec[eid], locals, is_global)
+        ty = tt if len(tt) > 0 else et
+    elif k == EX_LIST:
+        cnt = g_ei[eid]
+        st = g_ea[eid]
+        el_ty = "int"
+        for i in 0..cnt:
+            t = check_expr(g_pool[st + i], locals, is_global)
+            if i == 0:
+                el_ty = t
+        ty = "list[" + el_ty + "]"
+    elif k == EX_MAP:
+        cnt = g_ei[eid]
+        st = g_ea[eid]
+        kt = "str"
+        vt = "int"
+        for i in 0..cnt:
+            t1 = check_expr(g_pool[st + i * 2], locals, is_global)
+            t2 = check_expr(g_pool[st + i * 2 + 1], locals, is_global)
+            if i == 0:
+                kt = t1
+                vt = t2
+        ty = "map[" + kt + "," + vt + "]"
+    elif k == EX_INDEX:
+        ot = check_expr(g_ea[eid], locals, is_global)
+        check_expr(g_eb[eid], locals, is_global)
+        if ot == "str":
+            ty = "str"
+        elif is_list_ty(ot):
+            ty = list_elem_ty(ot)
+        elif is_map_ty(ot):
+            ty = map_val_ty(ot)
+        else:
+            ty = "int"
+    elif k == EX_SLICE:
+        ot = check_expr(g_ea[eid], locals, is_global)
+        if g_eb[eid] >= 0:
+            check_expr(g_eb[eid], locals, is_global)
+        if g_ec[eid] >= 0:
+            check_expr(g_ec[eid], locals, is_global)
+        ty = ot
+    elif k == EX_CALL:
+        callee = g_ea[eid]
+        cnt = g_ei[eid]
+        st = g_eb[eid]
+        for i in 0..cnt:
+            check_expr(g_pool[st + i], locals, is_global)
+        if g_ek[callee] == EX_IDENT:
+            fn_name = g_es[callee]
+            if fn_name == "print" or fn_name == "eprint" or fn_name == "assert":
+                ty = "void"
+            elif fn_name == "len" or fn_name == "int" or fn_name == "ord":
+                ty = "int"
+            elif fn_name == "float":
+                ty = "float"
+            elif fn_name == "str" or fn_name == "chr" or fn_name == "hex" or fn_name == "bin" or fn_name == "input":
+                ty = "str"
+            elif fn_name == "abs" or fn_name == "min" or fn_name == "max":
+                ty = g_ety[g_pool[st]] if cnt > 0 else "int"
+            elif g_fn_ret_map.has(fn_name):
+                ty = g_fn_ret_map.get_or(fn_name, "void")
+            else:
+                g_err[0] = "Line " + str(ln) + ": undefined function '" + fn_name + "'"
+                ty = "int"
+        else:
+            check_expr(callee, locals, is_global)
+            ty = "int"
+    elif k == EX_METHOD:
+        obj = g_ea[eid]
+        mname = g_es[eid]
+        cnt = g_ei[eid]
+        st = g_eb[eid]
+        if cnt > 0:
+            for i in 0..cnt:
+                check_expr(g_pool[st + i], locals, is_global)
+        if g_ek[obj] == EX_IDENT and is_native_module(g_es[obj]):
+            ty = mod_fn_ret(g_es[obj], mname)
+            g_ety[obj] = "module"
+        else:
+            ot = check_expr(obj, locals, is_global)
+            if ot == "str":
+                ty = str_method_ret(mname)
+            elif is_list_ty(ot):
+                ty = list_method_ret(ot, mname)
+            elif is_map_ty(ot):
+                ty = map_method_ret(ot, mname)
+            else:
+                ty = "int"
+
+    g_ety[eid] = ty
+    return ty
+
+fn check_block(bid: int, locals: map[str, str], is_global: bool, in_loop: bool) -> bool:
+    if bid < 0:
+        return true
+    start = g_blk_start[bid]
+    cnt = g_blk_len[bid]
+    for i in 0..cnt:
+        if not check_stmt(g_pool[start + i], locals, is_global, in_loop):
+            return false
+    return len(g_err[0]) == 0
+
+fn check_stmt(sid: int, locals: map[str, str], is_global: bool, in_loop: bool) -> bool:
+    k = g_sk[sid]
+    ln = g_sline[sid]
+    if k == ST_PASS:
+        return true
+    if k == ST_BREAK or k == ST_CONTINUE:
+        # MACC-E009: break/continue outside loop
+        if not in_loop:
+            g_err[0] = "MACC-E009 Line " + str(ln) + ": break/continue outside loop"
+            return false
+        return true
+    if k == ST_RETURN:
+        if g_sa[sid] >= 0:
+            check_expr(g_sa[sid], locals, is_global)
+        return len(g_err[0]) == 0
+    if k == ST_ASSERT:
+        check_expr(g_sa[sid], locals, is_global)
+        if g_sb[sid] >= 0:
+            check_expr(g_sb[sid], locals, is_global)
+        return len(g_err[0]) == 0
+    if k == ST_EXPR:
+        check_expr(g_sa[sid], locals, is_global)
+        return len(g_err[0]) == 0
+    if k == ST_ASSIGN:
+        ss = g_ss[sid]
+        vname = split_assign_ss(ss, 0)
+        ann = split_assign_ss(ss, 1)
+        rhs = g_sa[sid]
+        rt = check_expr(rhs, locals, is_global)
+        final_ty = ann if len(ann) > 0 else rt
+        if len(ann) > 0 and (g_ek[rhs] == EX_LIST or g_ek[rhs] == EX_MAP):
+            g_ety[rhs] = ann
+        if is_global:
+            if not g_gv_ty.has(vname):
+                g_gv_names.push(vname)
+            g_gv_ty[vname] = final_ty
+        else:
+            if not locals.has(vname):
+                locals[vname] = final_ty
+        return len(g_err[0]) == 0
+    if k == ST_INDEX_ASSIGN:
+        check_expr(g_sa[sid], locals, is_global)
+        check_expr(g_sb[sid], locals, is_global)
+        check_expr(g_sc[sid], locals, is_global)
+        return len(g_err[0]) == 0
+    if k == ST_IF:
+        check_expr(g_sa[sid], locals, is_global)
+        if not check_block(g_sb[sid], locals, is_global, in_loop):
+            return false
+        if g_sc[sid] >= 0:
+            if not check_block(g_sc[sid], locals, is_global, in_loop):
+                return false
+        return true
+    if k == ST_WHILE:
+        check_expr(g_sa[sid], locals, is_global)
+        return check_block(g_sb[sid], locals, is_global, true)
+    if k == ST_FOR_RANGE:
+        check_expr(g_sa[sid], locals, is_global)
+        check_expr(g_sb[sid], locals, is_global)
+        vname = g_ss[sid]
+        locals[vname] = "int"
+        if is_global:
+            if not g_gv_ty.has(vname):
+                g_gv_names.push(vname)
+            g_gv_ty[vname] = "int"
+        return check_block(g_sc[sid], locals, is_global, true)
+    if k == ST_FOR_ITER:
+        it = check_expr(g_sa[sid], locals, is_global)
+        el = "str" if it == "str" else list_elem_ty(it)
+        vname = g_ss[sid]
+        locals[vname] = el
+        if is_global:
+            if not g_gv_ty.has(vname):
+                g_gv_names.push(vname)
+            g_gv_ty[vname] = el
+        return check_block(g_sb[sid], locals, is_global, true)
+    if k == ST_MATCH:
+        check_expr(g_sa[sid], locals, is_global)
+        tstart = g_sb[sid]
+        acnt = g_sc[sid]
+        for i in 0..acnt:
+            pat = g_pool[tstart + i * 3]
+            blk = g_pool[tstart + i * 3 + 1]
+            if pat >= 0:
+                check_expr(pat, locals, is_global)
+            if not check_block(blk, locals, is_global, in_loop):
+                return false
+        return true
+    return true
+
+fn check_program() -> bool:
+    g_gv_names.clear()
+    g_gv_ty.clear()
+    g_mc_ty.clear()
+    g_mc_int.clear()
+    g_mc_str.clear()
+    g_fn_ret_map.clear()
+    g_fn_idx_map.clear()
+
+    # Pass 1: register meta constants
+    for i in 0..len(g_mc_name):
+        cname = g_mc_name[i]
+        ce = g_mc_expr[i]
+        if g_ek[ce] == EX_INT:
+            g_mc_ty[cname] = "int"
+            g_mc_int[cname] = g_ei[ce]
+            g_ety[ce] = "int"
+        elif g_ek[ce] == EX_STR:
+            g_mc_ty[cname] = "str"
+            g_mc_str[cname] = g_es[ce]
+            g_ety[ce] = "str"
+        elif g_ek[ce] == EX_BOOL:
+            g_mc_ty[cname] = "bool"
+            g_mc_int[cname] = g_ei[ce]
+            g_ety[ce] = "bool"
+        else:
+            g_mc_ty[cname] = "int"
+            g_mc_int[cname] = 0
+
+    # Pass 2: register all function signatures
+    for i in 0..len(g_fn_name):
+        fname = g_fn_name[i]
+        g_fn_ret_map[fname] = g_fn_ret[i]
+        g_fn_idx_map[fname] = i
+
+    # Pass 3: type-check top-level statements (registers all global variables)
+    top_locals: map[str, str] = {}
+    for sid in g_top_stmts:
+        if not check_stmt(sid, top_locals, true, false):
+            return false
+
+    # Pass 4: type-check every function body
+    for i in 0..len(g_fn_name):
+        flocals: map[str, str] = {}
+        ps = g_fn_pstart[i]
+        pc = g_fn_pcount[i]
+        for j in 0..pc:
+            flocals[g_p_name[ps + j]] = g_p_type[ps + j]
+        if not check_block(g_fn_body[i], flocals, false, false):
+            return false
+
+    return len(g_err[0]) == 0

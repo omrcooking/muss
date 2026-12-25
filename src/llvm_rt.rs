@@ -76,6 +76,7 @@ pub fn ensure_runtime_archive(opt_level: OptLevel, cc_override: Option<&str>) ->
 
     let archive_path = cache_dir.join(format!("libmuss_rt_{:016x}_{}.a", hash, opt_tag));
     if archive_path.exists() && std::fs::metadata(&archive_path).map(|m| m.len() > 0).unwrap_or(false) {
+        update_latest_archive(&cache_dir, &archive_path);
         return Ok((archive_path, use_omp));
     }
 
@@ -137,7 +138,34 @@ pub fn ensure_runtime_archive(opt_level: OptLevel, cc_override: Option<&str>) ->
         }
     }
 
+    update_latest_archive(&cache_dir, &archive_path);
     Ok((archive_path, use_omp))
+}
+
+fn update_latest_archive(cache_dir: &Path, archive_path: &Path) {
+    let latest_path = cache_dir.join("libmuss_rt_latest.a");
+    let src_len = std::fs::metadata(archive_path).map(|m| m.len()).unwrap_or(0);
+    if src_len == 0 {
+        return;
+    }
+    let same = std::fs::metadata(&latest_path)
+        .map(|m| m.len() == src_len)
+        .unwrap_or(false)
+        && std::fs::read(&latest_path).ok() == std::fs::read(archive_path).ok();
+    if same {
+        return;
+    }
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = cache_dir.join(format!("libmuss_rt_latest_{}_{}.tmp", std::process::id(), nanos));
+    if std::fs::copy(archive_path, &tmp).is_ok() {
+        if std::fs::rename(&tmp, &latest_path).is_err() {
+            let _ = std::fs::copy(&tmp, &latest_path);
+            let _ = std::fs::remove_file(&tmp);
+        }
+    }
 }
 
 pub fn link_llvm_objects(

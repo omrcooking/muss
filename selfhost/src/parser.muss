@@ -1,0 +1,728 @@
+# Muss Self-Hosted Compiler — Flat SoA AST & Recursive-Descent Parser
+
+# Expression node kinds (g_ek)
+meta const EX_INT = 1
+meta const EX_FLOAT = 2
+meta const EX_BOOL = 3
+meta const EX_STR = 4
+meta const EX_NONE = 5
+meta const EX_IDENT = 6
+meta const EX_UNARY = 7
+meta const EX_BINARY = 8
+meta const EX_CALL = 9
+meta const EX_INDEX = 10
+meta const EX_SLICE = 11
+meta const EX_LIST = 12
+meta const EX_MAP = 13
+meta const EX_TERNARY = 14
+meta const EX_METHOD = 15
+
+# Statement node kinds (g_sk)
+meta const ST_ASSIGN = 1
+meta const ST_INDEX_ASSIGN = 2
+meta const ST_EXPR = 3
+meta const ST_RETURN = 4
+meta const ST_IF = 5
+meta const ST_WHILE = 6
+meta const ST_FOR_RANGE = 7
+meta const ST_FOR_ITER = 8
+meta const ST_BREAK = 9
+meta const ST_CONTINUE = 10
+meta const ST_PASS = 11
+meta const ST_ASSERT = 12
+meta const ST_MATCH = 13
+
+# Pool helpers — store variable-length child ID lists inside g_pool
+fn pool_begin() -> int:
+    return len(g_pool)
+
+fn pool_append(items: list[int]) -> int:
+    start = len(g_pool)
+    for x in items:
+        g_pool.push(x)
+    return start
+
+fn new_expr(kind: int, iv: int, sv: str, a: int, b: int, c: int, line: int) -> int:
+    id = len(g_ek)
+    g_ek.push(kind)
+    g_ei.push(iv)
+    g_es.push(sv)
+    g_ea.push(a)
+    g_eb.push(b)
+    g_ec.push(c)
+    g_ety.push("")
+    g_eline.push(line)
+    return id
+
+fn new_stmt(kind: int, a: int, b: int, c: int, d: int, sv: str, line: int) -> int:
+    id = len(g_sk)
+    g_sk.push(kind)
+    g_sa.push(a)
+    g_sb.push(b)
+    g_sc.push(c)
+    g_sd.push(d)
+    g_ss.push(sv)
+    g_sline.push(line)
+    return id
+
+# Token navigation helpers
+fn pk() -> int:
+    if g_cur[0] >= len(g_tok_kind):
+        return TK_EOF
+    return g_tok_kind[g_cur[0]]
+
+fn pt() -> str:
+    if g_cur[0] >= len(g_tok_text):
+        return ""
+    return g_tok_text[g_cur[0]]
+
+fn pline() -> int:
+    if g_cur[0] >= len(g_tok_line):
+        return 0
+    return g_tok_line[g_cur[0]]
+
+fn pk_at(offset: int) -> int:
+    idx = g_cur[0] + offset
+    if idx >= len(g_tok_kind) or idx < 0:
+        return TK_EOF
+    return g_tok_kind[idx]
+
+fn advance() -> int:
+    k = pk()
+    if g_cur[0] < len(g_tok_kind):
+        g_cur[0] = g_cur[0] + 1
+    return k
+
+fn match_tok(kind: int) -> bool:
+    if pk() == kind:
+        g_cur[0] = g_cur[0] + 1
+        return true
+    return false
+
+fn expect_tok(kind: int, what: str) -> bool:
+    if pk() == kind:
+        g_cur[0] = g_cur[0] + 1
+        return true
+    g_err[0] = "Line " + str(pline()) + ": expected " + what + ", got '" + pt() + "'"
+    return false
+
+fn skip_newlines():
+    while pk() == TK_NEWLINE:
+        advance()
+
+fn parse_int_text(s: str) -> int:
+    if len(s) >= 2 and s[0] == "0" and (s[1] == "x" or s[1] == "X"):
+        val = 0
+        for i in 2..len(s):
+            ch = ord(s[i])
+            d = 0
+            if ch >= 48 and ch <= 57:
+                d = ch - 48
+            elif ch >= 65 and ch <= 70:
+                d = ch - 55
+            elif ch >= 97 and ch <= 102:
+                d = ch - 87
+            val = val * 16 + d
+        return val
+    return int(s)
+
+# Type annotation parser returning canonical Muss type strings:
+# "int", "float", "bool", "str", "void", "list[T]", "map[K,V]"
+fn parse_type_str() -> str:
+    if pk() == TK_IDENT:
+        base = pt()
+        advance()
+        if pk() == TK_LBRACKET:
+            advance()
+            t1 = parse_type_str()
+            if match_tok(TK_COMMA):
+                t2 = parse_type_str()
+                expect_tok(TK_RBRACKET, "']'")
+                return base + "[" + t1 + "," + t2 + "]"
+            expect_tok(TK_RBRACKET, "']'")
+            return base + "[" + t1 + "]"
+        return base
+    if pk() == TK_NONE:
+        advance()
+        return "void"
+    g_err[0] = "Line " + str(pline()) + ": expected type name, got '" + pt() + "'"
+    return "int"
+
+# ============ Expression Parser (precedence climbing) ============
+fn parse_primary() -> int:
+    ln = pline()
+    k = pk()
+    if k == TK_INT:
+        txt = pt()
+        advance()
+        return new_expr(EX_INT, parse_int_text(txt), txt, -1, -1, -1, ln)
+    if k == TK_FLOAT:
+        txt = pt()
+        advance()
+        return new_expr(EX_FLOAT, 0, txt, -1, -1, -1, ln)
+    if k == TK_TRUE:
+        advance()
+        return new_expr(EX_BOOL, 1, "true", -1, -1, -1, ln)
+    if k == TK_FALSE:
+        advance()
+        return new_expr(EX_BOOL, 0, "false", -1, -1, -1, ln)
+    if k == TK_NONE:
+        advance()
+        return new_expr(EX_NONE, 0, "", -1, -1, -1, ln)
+    if k == TK_STR:
+        txt = pt()
+        advance()
+        return new_expr(EX_STR, 0, txt, -1, -1, -1, ln)
+    if k == TK_IDENT:
+        name = pt()
+        advance()
+        return new_expr(EX_IDENT, 0, name, -1, -1, -1, ln)
+    if k == TK_LPAREN:
+        advance()
+        e = parse_expr()
+        expect_tok(TK_RPAREN, "')'")
+        return e
+    if k == TK_LBRACKET:
+        advance()
+        elems: list[int] = []
+        if pk() != TK_RBRACKET:
+            while true:
+                elems.push(parse_expr())
+                if not match_tok(TK_COMMA):
+                    break
+                if pk() == TK_RBRACKET:
+                    break
+        expect_tok(TK_RBRACKET, "']'")
+        start = pool_append(elems)
+        return new_expr(EX_LIST, len(elems), "", start, -1, -1, ln)
+    if k == TK_LBRACE:
+        advance()
+        pairs: list[int] = []
+        if pk() != TK_RBRACE:
+            while true:
+                ke = parse_expr()
+                expect_tok(TK_COLON, "':'")
+                ve = parse_expr()
+                pairs.push(ke)
+                pairs.push(ve)
+                if not match_tok(TK_COMMA):
+                    break
+                if pk() == TK_RBRACE:
+                    break
+        expect_tok(TK_RBRACE, "'}'")
+        start = pool_append(pairs)
+        return new_expr(EX_MAP, len(pairs) // 2, "", start, -1, -1, ln)
+
+    g_err[0] = "Line " + str(ln) + ": unexpected token in expression: '" + pt() + "'"
+    advance()
+    return new_expr(EX_INT, 0, "0", -1, -1, -1, ln)
+
+fn parse_postfix() -> int:
+    e = parse_primary()
+    while len(g_err[0]) == 0:
+        ln = pline()
+        k = pk()
+        if k == TK_LPAREN:
+            advance()
+            args: list[int] = []
+            if pk() != TK_RPAREN:
+                while true:
+                    args.push(parse_expr())
+                    if not match_tok(TK_COMMA):
+                        break
+                    if pk() == TK_RPAREN:
+                        break
+            expect_tok(TK_RPAREN, "')'")
+            start = pool_append(args)
+            e = new_expr(EX_CALL, len(args), "", e, start, -1, ln)
+        elif k == TK_DOT:
+            advance()
+            mname = pt()
+            if not expect_tok(TK_IDENT, "method name"):
+                return e
+            if match_tok(TK_LPAREN):
+                args: list[int] = []
+                if pk() != TK_RPAREN:
+                    while true:
+                        args.push(parse_expr())
+                        if not match_tok(TK_COMMA):
+                            break
+                        if pk() == TK_RPAREN:
+                            break
+                expect_tok(TK_RPAREN, "')'")
+                start = pool_append(args)
+                e = new_expr(EX_METHOD, len(args), mname, e, start, -1, ln)
+            else:
+                # Zero-arg attribute access modeled as 0-arg method placeholder
+                e = new_expr(EX_METHOD, -1, mname, e, -1, -1, ln)
+        elif k == TK_LBRACKET:
+            advance()
+            if pk() == TK_COLON:
+                advance()
+                end_e = -1
+                if pk() != TK_RBRACKET:
+                    end_e = parse_expr()
+                expect_tok(TK_RBRACKET, "']'")
+                e = new_expr(EX_SLICE, 0, "", e, -1, end_e, ln)
+            else:
+                idx_e = parse_expr()
+                if match_tok(TK_COLON):
+                    end_e = -1
+                    if pk() != TK_RBRACKET:
+                        end_e = parse_expr()
+                    expect_tok(TK_RBRACKET, "']'")
+                    e = new_expr(EX_SLICE, 0, "", e, idx_e, end_e, ln)
+                else:
+                    expect_tok(TK_RBRACKET, "']'")
+                    e = new_expr(EX_INDEX, 0, "", e, idx_e, -1, ln)
+        else:
+            break
+    return e
+
+fn parse_unary() -> int:
+    ln = pline()
+    k = pk()
+    if k == TK_MINUS:
+        advance()
+        sub = parse_unary()
+        return new_expr(EX_UNARY, 0, "-", sub, -1, -1, ln)
+    if k == TK_NOT:
+        advance()
+        sub = parse_unary()
+        return new_expr(EX_UNARY, 0, "not", sub, -1, -1, ln)
+    if k == TK_TILDE:
+        advance()
+        sub = parse_unary()
+        return new_expr(EX_UNARY, 0, "~", sub, -1, -1, ln)
+    return parse_postfix()
+
+fn parse_pow() -> int:
+    left = parse_unary()
+    if pk() == TK_STARSTAR:
+        ln = pline()
+        advance()
+        right = parse_pow()
+        return new_expr(EX_BINARY, 0, "**", left, right, -1, ln)
+    return left
+
+fn parse_mul() -> int:
+    left = parse_pow()
+    while true:
+        ln = pline()
+        k = pk()
+        if k == TK_STAR:
+            advance()
+            left = new_expr(EX_BINARY, 0, "*", left, parse_pow(), -1, ln)
+        elif k == TK_SLASH:
+            advance()
+            left = new_expr(EX_BINARY, 0, "/", left, parse_pow(), -1, ln)
+        elif k == TK_SLASHSLASH:
+            advance()
+            left = new_expr(EX_BINARY, 0, "//", left, parse_pow(), -1, ln)
+        elif k == TK_PERCENT:
+            advance()
+            left = new_expr(EX_BINARY, 0, "%", left, parse_pow(), -1, ln)
+        else:
+            break
+    return left
+
+fn parse_add() -> int:
+    left = parse_mul()
+    while true:
+        ln = pline()
+        k = pk()
+        if k == TK_PLUS:
+            advance()
+            left = new_expr(EX_BINARY, 0, "+", left, parse_mul(), -1, ln)
+        elif k == TK_MINUS:
+            advance()
+            left = new_expr(EX_BINARY, 0, "-", left, parse_mul(), -1, ln)
+        else:
+            break
+    return left
+
+fn parse_shift() -> int:
+    left = parse_add()
+    while true:
+        ln = pline()
+        k = pk()
+        if k == TK_SHL:
+            advance()
+            left = new_expr(EX_BINARY, 0, "<<", left, parse_add(), -1, ln)
+        elif k == TK_SHR:
+            advance()
+            left = new_expr(EX_BINARY, 0, ">>", left, parse_add(), -1, ln)
+        else:
+            break
+    return left
+
+fn parse_bitand() -> int:
+    left = parse_shift()
+    while pk() == TK_AMP:
+        ln = pline()
+        advance()
+        left = new_expr(EX_BINARY, 0, "&", left, parse_shift(), -1, ln)
+    return left
+
+fn parse_bitxor() -> int:
+    left = parse_bitand()
+    while pk() == TK_CARET:
+        ln = pline()
+        advance()
+        left = new_expr(EX_BINARY, 0, "^", left, parse_bitand(), -1, ln)
+    return left
+
+fn parse_bitor() -> int:
+    left = parse_bitxor()
+    while pk() == TK_PIPE:
+        ln = pline()
+        advance()
+        left = new_expr(EX_BINARY, 0, "|", left, parse_bitxor(), -1, ln)
+    return left
+
+fn parse_cmp() -> int:
+    left = parse_bitor()
+    while true:
+        ln = pline()
+        k = pk()
+        if k == TK_EQEQ:
+            advance()
+            left = new_expr(EX_BINARY, 0, "==", left, parse_bitor(), -1, ln)
+        elif k == TK_NE:
+            advance()
+            left = new_expr(EX_BINARY, 0, "!=", left, parse_bitor(), -1, ln)
+        elif k == TK_LT:
+            advance()
+            left = new_expr(EX_BINARY, 0, "<", left, parse_bitor(), -1, ln)
+        elif k == TK_LE:
+            advance()
+            left = new_expr(EX_BINARY, 0, "<=", left, parse_bitor(), -1, ln)
+        elif k == TK_GT:
+            advance()
+            left = new_expr(EX_BINARY, 0, ">", left, parse_bitor(), -1, ln)
+        elif k == TK_GE:
+            advance()
+            left = new_expr(EX_BINARY, 0, ">=", left, parse_bitor(), -1, ln)
+        elif k == TK_IN:
+            advance()
+            left = new_expr(EX_BINARY, 0, "in", left, parse_bitor(), -1, ln)
+        elif k == TK_NOT and pk_at(1) == TK_IN:
+            advance()
+            advance()
+            left = new_expr(EX_BINARY, 0, "not in", left, parse_bitor(), -1, ln)
+        else:
+            break
+    return left
+
+fn parse_and() -> int:
+    left = parse_cmp()
+    while pk() == TK_AND:
+        ln = pline()
+        advance()
+        left = new_expr(EX_BINARY, 0, "and", left, parse_cmp(), -1, ln)
+    return left
+
+fn parse_or() -> int:
+    left = parse_and()
+    while pk() == TK_OR:
+        ln = pline()
+        advance()
+        left = new_expr(EX_BINARY, 0, "or", left, parse_and(), -1, ln)
+    return left
+
+fn parse_expr() -> int:
+    e = parse_or()
+    if pk() == TK_IF:
+        ln = pline()
+        advance()
+        cond = parse_or()
+        expect_tok(TK_ELSE, "'else'")
+        else_e = parse_expr()
+        return new_expr(EX_TERNARY, 0, "", e, cond, else_e, ln)
+    return e
+
+# ============ Statement Parser ============
+fn parse_block() -> int:
+    # Returns pool_id encoded via two adjacent global arrays? No:
+    # Encode (start, count) in g_blk_start / g_blk_len and return blk_id.
+    skip_newlines()
+    if not expect_tok(TK_INDENT, "indented block"):
+        bid = len(g_blk_start)
+        g_blk_start.push(0)
+        g_blk_len.push(0)
+        return bid
+    stmts: list[int] = []
+    skip_newlines()
+    while pk() != TK_DEDENT and pk() != TK_EOF and len(g_err[0]) == 0:
+        sid = parse_stmt()
+        if sid >= 0:
+            stmts.push(sid)
+        skip_newlines()
+    match_tok(TK_DEDENT)
+    start = pool_append(stmts)
+    bid = len(g_blk_start)
+    g_blk_start.push(start)
+    g_blk_len.push(len(stmts))
+    return bid
+
+fn is_assign_op(k: int) -> bool:
+    return k == TK_EQ or k == TK_PLUSEQ or k == TK_MINUSEQ or k == TK_STAREQ or k == TK_SLASHEQ or k == TK_SLASHSLASHEQ or k == TK_PERCENTEQ
+
+fn parse_if_chain() -> int:
+    ln = pline()
+    cond = parse_expr()
+    expect_tok(TK_COLON, "':'")
+    then_b = parse_block()
+    skip_newlines()
+    else_b = -1
+    if match_tok(TK_ELIF):
+        nested = parse_if_chain()
+        s_list: list[int] = [nested]
+        start = pool_append(s_list)
+        else_b = len(g_blk_start)
+        g_blk_start.push(start)
+        g_blk_len.push(1)
+    elif match_tok(TK_ELSE):
+        expect_tok(TK_COLON, "':'")
+        else_b = parse_block()
+    return new_stmt(ST_IF, cond, then_b, else_b, 0, "", ln)
+
+fn parse_stmt() -> int:
+    skip_newlines()
+    ln = pline()
+    k = pk()
+
+    if k == TK_PASS:
+        advance()
+        match_tok(TK_NEWLINE)
+        return new_stmt(ST_PASS, 0, 0, 0, 0, "", ln)
+    if k == TK_BREAK:
+        advance()
+        match_tok(TK_NEWLINE)
+        return new_stmt(ST_BREAK, 0, 0, 0, 0, "", ln)
+    if k == TK_CONTINUE:
+        advance()
+        match_tok(TK_NEWLINE)
+        return new_stmt(ST_CONTINUE, 0, 0, 0, 0, "", ln)
+    if k == TK_RETURN:
+        advance()
+        if pk() == TK_NEWLINE or pk() == TK_DEDENT or pk() == TK_EOF:
+            match_tok(TK_NEWLINE)
+            return new_stmt(ST_RETURN, -1, 0, 0, 0, "", ln)
+        val = parse_expr()
+        match_tok(TK_NEWLINE)
+        return new_stmt(ST_RETURN, val, 0, 0, 0, "", ln)
+    if k == TK_ASSERT:
+        advance()
+        cond = parse_expr()
+        msg_e = -1
+        if match_tok(TK_COMMA):
+            msg_e = parse_expr()
+        match_tok(TK_NEWLINE)
+        return new_stmt(ST_ASSERT, cond, msg_e, 0, 0, "", ln)
+    if k == TK_IF:
+        advance()
+        return parse_if_chain()
+    if k == TK_WHILE:
+        advance()
+        cond = parse_expr()
+        expect_tok(TK_COLON, "':'")
+        body = parse_block()
+        return new_stmt(ST_WHILE, cond, body, 0, 0, "", ln)
+    if k == TK_FOR:
+        advance()
+        vname = pt()
+        expect_tok(TK_IDENT, "loop variable")
+        expect_tok(TK_IN, "'in'")
+        first = parse_expr()
+        if pk() == TK_DOTDOT or pk() == TK_DOTDOTEQ:
+            incl = 1 if pk() == TK_DOTDOTEQ else 0
+            advance()
+            last = parse_expr()
+            expect_tok(TK_COLON, "':'")
+            body = parse_block()
+            return new_stmt(ST_FOR_RANGE, first, last, body, incl, vname, ln)
+        expect_tok(TK_COLON, "':'")
+        body = parse_block()
+        return new_stmt(ST_FOR_ITER, first, body, 0, 0, vname, ln)
+    if k == TK_MATCH:
+        advance()
+        scrut = parse_expr()
+        expect_tok(TK_COLON, "':'")
+        skip_newlines()
+        expect_tok(TK_INDENT, "indented match arms")
+        arm_pats: list[int] = []
+        arm_blks: list[int] = []
+        arm_wild: list[int] = []
+        skip_newlines()
+        while pk() == TK_CASE and len(g_err[0]) == 0:
+            advance()
+            if pk() == TK_IDENT and pt() == "_":
+                advance()
+                expect_tok(TK_COLON, "':'")
+                arm_pats.push(-1)
+                arm_blks.push(parse_block())
+                arm_wild.push(1)
+            else:
+                pat = parse_expr()
+                expect_tok(TK_COLON, "':'")
+                arm_pats.push(pat)
+                arm_blks.push(parse_block())
+                arm_wild.push(0)
+            skip_newlines()
+        match_tok(TK_DEDENT)
+        # Pack triples (pat, blk, is_wild) into g_pool
+        triples: list[int] = []
+        for i in 0..len(arm_pats):
+            triples.push(arm_pats[i])
+            triples.push(arm_blks[i])
+            triples.push(arm_wild[i])
+        tstart = pool_append(triples)
+        return new_stmt(ST_MATCH, scrut, tstart, len(arm_pats), 0, "", ln)
+    if k == TK_OVERBOOST:
+        advance()
+        expect_tok(TK_COLON, "':'")
+        bid = parse_block()
+        # Wrap block as unconditional if true
+        ce = new_expr(EX_BOOL, 1, "true", -1, -1, -1, ln)
+        return new_stmt(ST_IF, ce, bid, -1, 0, "", ln)
+
+    # Typed variable declaration: `name: Type = expr`
+    if k == TK_IDENT and pk_at(1) == TK_COLON:
+        vname = pt()
+        advance()
+        advance()
+        tstr = parse_type_str()
+        expect_tok(TK_EQ, "'='")
+        rhs = parse_expr()
+        match_tok(TK_NEWLINE)
+        # Store "name:type:=" inside ss
+        return new_stmt(ST_ASSIGN, rhs, 0, 0, 0, vname + "|" + tstr + "|=", ln)
+
+    # Simple assignment or expression statement
+    if k == TK_IDENT and is_assign_op(pk_at(1)):
+        vname = pt()
+        advance()
+        op_txt = pt()
+        advance()
+        rhs = parse_expr()
+        match_tok(TK_NEWLINE)
+        return new_stmt(ST_ASSIGN, rhs, 0, 0, 0, vname + "||" + op_txt, ln)
+
+    # Expression (possibly followed by index assignment `obj[idx] op= rhs`)
+    lhs = parse_expr()
+    if is_assign_op(pk()):
+        op_txt = pt()
+        advance()
+        rhs = parse_expr()
+        match_tok(TK_NEWLINE)
+        if g_ek[lhs] == EX_INDEX:
+            return new_stmt(ST_INDEX_ASSIGN, g_ea[lhs], g_eb[lhs], rhs, 0, op_txt, ln)
+        g_err[0] = "Line " + str(ln) + ": unsupported assignment target"
+        return -1
+
+    match_tok(TK_NEWLINE)
+    return new_stmt(ST_EXPR, lhs, 0, 0, 0, "", ln)
+
+fn parse_fn_def() -> bool:
+    ln = pline()
+    expect_tok(TK_FN, "'fn'")
+    fname = pt()
+    if not expect_tok(TK_IDENT, "function name"):
+        return false
+    expect_tok(TK_LPAREN, "'('")
+    p_start = len(g_p_name)
+    p_count = 0
+    if pk() != TK_RPAREN:
+        while true:
+            pn = pt()
+            if not expect_tok(TK_IDENT, "parameter name"):
+                return false
+            pty = "int"
+            if match_tok(TK_COLON):
+                pty = parse_type_str()
+            g_p_name.push(pn)
+            g_p_type.push(pty)
+            p_count += 1
+            if not match_tok(TK_COMMA):
+                break
+            if pk() == TK_RPAREN:
+                break
+    expect_tok(TK_RPAREN, "')'")
+    ret_ty = "void"
+    if match_tok(TK_ARROW):
+        ret_ty = parse_type_str()
+    expect_tok(TK_COLON, "':'")
+    body = parse_block()
+    g_fn_name.push(fname)
+    g_fn_ret.push(ret_ty)
+    g_fn_pstart.push(p_start)
+    g_fn_pcount.push(p_count)
+    g_fn_body.push(body)
+    g_fn_line.push(ln)
+    return len(g_err[0]) == 0
+
+fn parse_program() -> bool:
+    g_cur[0] = 0
+    g_ek.clear()
+    g_ei.clear()
+    g_es.clear()
+    g_ea.clear()
+    g_eb.clear()
+    g_ec.clear()
+    g_ety.clear()
+    g_eline.clear()
+    g_sk.clear()
+    g_sa.clear()
+    g_sb.clear()
+    g_sc.clear()
+    g_sd.clear()
+    g_ss.clear()
+    g_sline.clear()
+    g_pool.clear()
+    g_blk_start.clear()
+    g_blk_len.clear()
+    g_fn_name.clear()
+    g_fn_ret.clear()
+    g_fn_pstart.clear()
+    g_fn_pcount.clear()
+    g_fn_body.clear()
+    g_fn_line.clear()
+    g_p_name.clear()
+    g_p_type.clear()
+    g_mc_name.clear()
+    g_mc_expr.clear()
+    g_top_stmts.clear()
+
+    skip_newlines()
+    while pk() != TK_EOF and len(g_err[0]) == 0:
+        k = pk()
+        if k == TK_USE:
+            advance()
+            if pk() == TK_IDENT:
+                m = pt()
+                if is_native_module(m):
+                    g_modules[m] = 1
+                advance()
+            elif pk() == TK_STR:
+                advance()
+            match_tok(TK_NEWLINE)
+        elif k == TK_META and pk_at(1) == TK_CONST:
+            advance()
+            advance()
+            cname = pt()
+            expect_tok(TK_IDENT, "constant name")
+            expect_tok(TK_EQ, "'='")
+            cexpr = parse_expr()
+            match_tok(TK_NEWLINE)
+            g_mc_name.push(cname)
+            g_mc_expr.push(cexpr)
+        elif k == TK_FN:
+            if not parse_fn_def():
+                return false
+        else:
+            sid = parse_stmt()
+            if sid >= 0:
+                g_top_stmts.push(sid)
+        skip_newlines()
+    return len(g_err[0]) == 0

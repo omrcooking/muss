@@ -56,7 +56,7 @@ fn find_updater_exe() -> Option<PathBuf> {
 }
 
 fn spawn_update_check(cmd: &str) -> Option<Child> {
-    if matches!(cmd, "emit-ir" | "emit-ll" | "emit-c" | "update") {
+    if matches!(cmd, "emit-ir" | "emit-ll" | "emit-c" | "update" | "rt-path") {
         return None;
     }
     if std::env::var("MUSS_NO_UPDATE_CHECK").as_deref() == Ok("1") {
@@ -105,6 +105,15 @@ fn main() {
         "emit-c" => cmd_emit_c(&args[2..]),
         "bench" => cmd_bench(&args[2..]),
         "update" => cmd_update(&args[2..]),
+        "rt-path" => {
+            match muss::llvm_rt::ensure_runtime_archive(OptLevel::Overboost, None) {
+                Ok((p, _)) => {
+                    println!("{}", p.display());
+                    Ok(())
+                }
+                Err(e) => Err(e),
+            }
+        }
         "repl" => cmd_repl(),
         "version" | "--version" | "-V" => {
             println!(

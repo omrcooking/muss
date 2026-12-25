@@ -1,0 +1,1671 @@
+# Muss Self-Hosted Compiler — Deterministic Pure LLVM 19 IR Code Generator
+use os
+
+fn ir_next_tmp() -> str:
+    n = g_tmp_id[0]
+    g_tmp_id[0] = n + 1
+    return "%t" + str(n)
+
+fn ir_next_lbl(prefix: str) -> str:
+    n = g_lbl_id[0]
+    g_lbl_id[0] = n + 1
+    return prefix + "_" + str(n)
+
+fn emit_a(line: str):
+    g_ir_allocas.push("  " + line + "\n")
+
+fn emit_i(line: str):
+    if g_ir_term[0] == 0:
+        g_ir_body.push("  " + line + "\n")
+
+fn emit_lbl(name: str):
+    g_ir_body.push(name + ":\n")
+    g_ir_term[0] = 0
+
+fn llvm_ty(mty: str) -> str:
+    if mty == "int":
+        return "i64"
+    if mty == "float":
+        return "double"
+    if mty == "bool":
+        return "i8"
+    if mty == "str":
+        return "%MussStr"
+    if mty == "void":
+        return "void"
+    if is_list_ty(mty):
+        return "%MussList"
+    if is_map_ty(mty):
+        return "ptr"
+    return "i64"
+
+fn llvm_zero(mty: str) -> str:
+    if mty == "int" or mty == "bool":
+        return "0"
+    if mty == "float":
+        return "0.0"
+    if is_map_ty(mty):
+        return "null"
+    return "zeroinitializer"
+
+fn ty_size_bytes(mty: str) -> int:
+    if mty == "int" or mty == "float" or is_map_ty(mty):
+        return 8
+    if mty == "bool":
+        return 1
+    if mty == "str":
+        return 16
+    if is_list_ty(mty):
+        return 24
+    return 8
+
+fn map_key_kind(kty: str) -> int:
+    if kty == "int":
+        return 0
+    if kty == "float":
+        return 1
+    if kty == "bool":
+        return 2
+    if kty == "str":
+        return 3
+    return 4
+
+fn alloca_slot(mty: str, tag: str) -> str:
+    n = g_tmp_id[0]
+    g_tmp_id[0] = n + 1
+    slot = "%" + tag + "_" + str(n)
+    lt = llvm_ty(mty)
+    if lt == "void":
+        lt = "i64"
+    emit_a(slot + " = alloca " + lt)
+    return slot
+
+fn spill_val(val: str, mty: str) -> str:
+    slot = alloca_slot(mty, "sp")
+    lt = llvm_ty(mty)
+    emit_i("store " + lt + " " + val + ", ptr " + slot)
+    return slot
+
+fn byte_hex2(b: int) -> str:
+    digits = "0123456789ABCDEF"
+    hi = (b // 16) % 16
+    lo = b % 16
+    return digits[hi:hi + 1] + digits[lo:lo + 1]
+
+fn llvm_escape_str(s: str) -> str:
+    parts: list[str] = []
+    slen = len(s)
+    for i in 0..slen:
+        b = ord(s[i])
+        if b == 34:
+            parts.push("\\22")
+        elif b == 92:
+            parts.push("\\5C")
+        elif b >= 32 and b < 127:
+            parts.push(s[i:i + 1])
+        else:
+            parts.push("\\" + byte_hex2(b))
+    parts.push("\\00")
+    return parts.join("")
+
+fn intern_str(s: str) -> str:
+    if g_str_map.has(s):
+        idx = g_str_map.get_or(s, 0)
+        return "@.str." + str(idx)
+    idx = len(g_str_data)
+    g_str_map[s] = idx
+    g_str_data.push(s)
+    return "@.str." + str(idx)
+
+fn make_str_val(s: str) -> str:
+    sym = intern_str(s)
+    slen = len(s)
+    t1 = ir_next_tmp()
+    t2 = ir_next_tmp()
+    emit_i(t1 + " = insertvalue %MussStr undef, ptr " + sym + ", 0")
+    emit_i(t2 + " = insertvalue %MussStr " + t1 + ", i64 " + str(slen) + ", 1")
+    return t2
+
+fn norm_float_lit(s: str) -> str:
+    if s.index_of(".") < 0 and s.index_of("e") < 0 and s.index_of("E") < 0:
+        return s + ".0"
+    return s
+
+fn coerce_val(val: str, from_ty: str, to_ty: str) -> str:
+    if from_ty == to_ty or len(to_ty) == 0 or to_ty == "void":
+        return val
+    if from_ty == "int" and to_ty == "float":
+        t = ir_next_tmp()
+        emit_i(t + " = sitofp i64 " + val + " to double")
+        return t
+    if from_ty == "float" and to_ty == "int":
+        t = ir_next_tmp()
+        emit_i(t + " = fptosi double " + val + " to i64")
+        return t
+    if from_ty == "bool" and to_ty == "int":
+        t = ir_next_tmp()
+        emit_i(t + " = zext i8 " + val + " to i64")
+        return t
+    if from_ty == "int" and to_ty == "bool":
+        c = ir_next_tmp()
+        t = ir_next_tmp()
+        emit_i(c + " = icmp ne i64 " + val + ", 0")
+        emit_i(t + " = zext i1 " + c + " to i8")
+        return t
+    return val
+
+fn emit_to_bool(val: str, mty: str) -> str:
+    if mty == "bool":
+        c = ir_next_tmp()
+        emit_i(c + " = icmp ne i8 " + val + ", 0")
+        return c
+    if mty == "int":
+        c = ir_next_tmp()
+        emit_i(c + " = icmp ne i64 " + val + ", 0")
+        return c
+    if mty == "float":
+        c = ir_next_tmp()
+        emit_i(c + " = fcmp one double " + val + ", 0.0")
+        return c
+    if mty == "str":
+        sp = spill_val(val, "str")
+        ln = ir_next_tmp()
+        c = ir_next_tmp()
+        emit_i(ln + " = call i64 @muss_rt_str_len(ptr " + sp + ")")
+        emit_i(c + " = icmp ne i64 " + ln + ", 0")
+        return c
+    return "1"
+
+fn emit_to_str(val: str, mty: str) -> str:
+    if mty == "str":
+        return val
+    outp = alloca_slot("str", "tostr")
+    if mty == "int":
+        emit_i("call void @muss_rt_i64_to_str(i64 " + val + ", ptr " + outp + ")")
+    elif mty == "float":
+        emit_i("call void @muss_rt_f64_to_str(double " + val + ", ptr " + outp + ")")
+    elif mty == "bool":
+        emit_i("call void @muss_rt_bool_to_str(i8 " + val + ", ptr " + outp + ")")
+    elif mty == "list[int]":
+        lp = spill_val(val, mty)
+        emit_i("call void @muss_rt_list_format_i64(ptr " + lp + ", ptr " + outp + ")")
+    elif mty == "list[float]":
+        lp = spill_val(val, mty)
+        emit_i("call void @muss_rt_list_format_f64(ptr " + lp + ", ptr " + outp + ")")
+    elif mty == "list[bool]":
+        lp = spill_val(val, mty)
+        emit_i("call void @muss_rt_list_format_bool(ptr " + lp + ", ptr " + outp + ")")
+    elif mty == "list[str]":
+        lp = spill_val(val, mty)
+        emit_i("call void @muss_rt_list_format_str(ptr " + lp + ", ptr " + outp + ")")
+    else:
+        return make_str_val("")
+    res = ir_next_tmp()
+    emit_i(res + " = load %MussStr, ptr " + outp)
+    return res
+
+fn lookup_slot(name: str, lslots: map[str, str], ltypes: map[str, str]) -> str:
+    if lslots.has(name):
+        return lslots.get_or(name, "")
+    if g_gv_ty.has(name):
+        return "@gv_" + name
+    return ""
+
+fn lookup_slot_ty(name: str, lslots: map[str, str], ltypes: map[str, str]) -> str:
+    if lslots.has(name):
+        return ltypes.get_or(name, "int")
+    if g_gv_ty.has(name):
+        return g_gv_ty.get_or(name, "int")
+    return "int"
+
+fn get_or_create_slot(name: str, mty: str, lslots: map[str, str], ltypes: map[str, str], is_main: bool) -> str:
+    if lslots.has(name):
+        return lslots.get_or(name, "")
+    if is_main and g_gv_ty.has(name):
+        return "@gv_" + name
+    slot = alloca_slot(mty, "lv_" + name)
+    lslots[name] = slot
+    ltypes[name] = mty
+    return slot
+
+fn emit_lvalue_ptr(eid: int, lslots: map[str, str], ltypes: map[str, str], is_main: bool) -> str:
+    k = g_ek[eid]
+    if k == EX_IDENT:
+        name = g_es[eid]
+        found = lookup_slot(name, lslots, ltypes)
+        if len(found) > 0:
+            return found
+        return get_or_create_slot(name, g_ety[eid], lslots, ltypes, is_main)
+    if k == EX_INDEX:
+        obj = g_ea[eid]
+        ot = g_ety[obj]
+        if is_list_ty(ot):
+            obj_p = emit_lvalue_ptr(obj, lslots, ltypes, is_main)
+            iv = emit_expr(g_eb[eid], lslots, ltypes, is_main)
+            lv = ir_next_tmp()
+            data = ir_next_tmp()
+            ni = ir_next_tmp()
+            ep = ir_next_tmp()
+            elt = llvm_ty(list_elem_ty(ot))
+            emit_i(lv + " = load %MussList, ptr " + obj_p)
+            emit_i(data + " = extractvalue %MussList " + lv + ", 0")
+            emit_i(ni + " = call i64 @muss_rt_list_norm_idx(ptr " + obj_p + ", i64 " + iv + ")")
+            emit_i(ep + " = getelementptr inbounds " + elt + ", ptr " + data + ", i64 " + ni)
+            return ep
+    v = emit_expr(eid, lslots, ltypes, is_main)
+    return spill_val(v, g_ety[eid])
+
+fn emit_print_call(eid: int, is_err: bool, lslots: map[str, str], ltypes: map[str, str], is_main: bool) -> str:
+    cnt = g_ei[eid]
+    st = g_eb[eid]
+    pfx = "@muss_rt_eprint_" if is_err else "@muss_rt_print_"
+    for i in 0..cnt:
+        if i > 0:
+            emit_i("call void " + pfx + "space()")
+        ae = g_pool[st + i]
+        av = emit_expr(ae, lslots, ltypes, is_main)
+        at = g_ety[ae]
+        if at == "int":
+            emit_i("call void " + pfx + "i64(i64 " + av + ")")
+        elif at == "float":
+            emit_i("call void " + pfx + "f64(double " + av + ")")
+        elif at == "bool":
+            emit_i("call void " + pfx + "bool(i8 " + av + ")")
+        elif at == "str":
+            sp = spill_val(av, "str")
+            emit_i("call void " + pfx + "str(ptr " + sp + ")")
+        else:
+            sv = emit_to_str(av, at)
+            sp = spill_val(sv, "str")
+            emit_i("call void " + pfx + "str(ptr " + sp + ")")
+    emit_i("call void " + pfx + "nl()")
+    return ""
+
+fn emit_mod_call(mod_name: str, fn_name: str, eid: int, lslots: map[str, str], ltypes: map[str, str], is_main: bool) -> str:
+    cnt = g_ei[eid]
+    st = g_eb[eid]
+    vals: list[str] = []
+    tys: list[str] = []
+    for i in 0..cnt:
+        ae = g_pool[st + i]
+        vals.push(emit_expr(ae, lslots, ltypes, is_main))
+        tys.push(g_ety[ae])
+
+    # Build runtime symbol name (encoding -> enc)
+    rmod = "enc" if mod_name == "encoding" else mod_name
+    sym = "@muss_rt_" + rmod + "_" + fn_name
+    ret = g_ety[eid]
+
+    if mod_name == "os" and fn_name == "exit":
+        emit_i("call void @muss_rt_os_exit(i64 " + vals[0] + ")")
+        return ""
+    if mod_name == "sys" and fn_name == "exit":
+        emit_i("call void @muss_rt_os_exit(i64 " + vals[0] + ")")
+        return ""
+    if mod_name == "os" and fn_name == "args":
+        outp = alloca_slot("list[str]", "args")
+        emit_i("call void @muss_rt_sys_args(ptr " + outp + ")")
+        res = ir_next_tmp()
+        emit_i(res + " = load %MussList, ptr " + outp)
+        return res
+    if mod_name == "sys" and fn_name == "args":
+        outp = alloca_slot("list[str]", "args")
+        emit_i("call void @muss_rt_sys_args(ptr " + outp + ")")
+        res = ir_next_tmp()
+        emit_i(res + " = load %MussList, ptr " + outp)
+        return res
+    if mod_name == "io" and fn_name == "flush":
+        emit_i("call void @muss_rt_io_flush()")
+        return ""
+
+    # Generic argument marshaling matching src/llvm_rt.rs conventions:
+    # str & list arguments are passed as ptr; scalar args by value.
+    args_parts: list[str] = []
+    for i in 0..cnt:
+        at = tys[i]
+        av = vals[i]
+        if at == "str":
+            args_parts.push("ptr " + spill_val(av, "str"))
+        elif is_list_ty(at):
+            args_parts.push("ptr " + spill_val(av, at))
+        elif is_map_ty(at):
+            args_parts.push("ptr " + av)
+        elif at == "int":
+            if mod_name == "math" and fn_name != "gcd" and fn_name != "lcm" and fn_name != "is_prime":
+                fv = coerce_val(av, "int", "float")
+                args_parts.push("double " + fv)
+            else:
+                args_parts.push("i64 " + av)
+        elif at == "float":
+            args_parts.push("double " + av)
+        elif at == "bool":
+            args_parts.push("i8 " + av)
+        else:
+            args_parts.push("i64 " + av)
+
+    if ret == "str" or is_list_ty(ret):
+        outp = alloca_slot(ret, "mret")
+        args_parts.push("ptr " + outp)
+        emit_i("call void " + sym + "(" + args_parts.join(", ") + ")")
+        res = ir_next_tmp()
+        emit_i(res + " = load " + llvm_ty(ret) + ", ptr " + outp)
+        return res
+    if ret == "void":
+        emit_i("call void " + sym + "(" + args_parts.join(", ") + ")")
+        return ""
+    res = ir_next_tmp()
+    emit_i(res + " = call " + llvm_ty(ret) + " " + sym + "(" + args_parts.join(", ") + ")")
+    return res
+
+fn emit_str_method(obj_v: str, mname: str, eid: int, lslots: map[str, str], ltypes: map[str, str], is_main: bool) -> str:
+    cnt = g_ei[eid]
+    st = g_eb[eid]
+    sp = spill_val(obj_v, "str")
+    if mname == "len":
+        r = ir_next_tmp()
+        emit_i(r + " = call i64 @muss_rt_str_len(ptr " + sp + ")")
+        return r
+    if mname == "contains" or mname == "starts_with" or mname == "ends_with":
+        a0 = emit_expr(g_pool[st], lslots, ltypes, is_main)
+        a0p = spill_val(a0, "str")
+        r = ir_next_tmp()
+        emit_i(r + " = call i8 @muss_rt_str_" + mname + "(ptr " + sp + ", ptr " + a0p + ")")
+        return r
+    if mname == "index_of":
+        a0 = emit_expr(g_pool[st], lslots, ltypes, is_main)
+        a0p = spill_val(a0, "str")
+        r = ir_next_tmp()
+        emit_i(r + " = call i64 @muss_rt_str_index_of(ptr " + sp + ", ptr " + a0p + ")")
+        return r
+    if mname == "split":
+        a0 = emit_expr(g_pool[st], lslots, ltypes, is_main)
+        a0p = spill_val(a0, "str")
+        outp = alloca_slot("list[str]", "spl")
+        emit_i("call void @muss_rt_str_split(ptr " + sp + ", ptr " + a0p + ", ptr " + outp + ")")
+        r = ir_next_tmp()
+        emit_i(r + " = load %MussList, ptr " + outp)
+        return r
+    if mname == "join":
+        a0 = emit_expr(g_pool[st], lslots, ltypes, is_main)
+        a0p = spill_val(a0, "list[str]")
+        outp = alloca_slot("str", "jn")
+        emit_i("call void @muss_rt_str_join(ptr " + sp + ", ptr " + a0p + ", ptr " + outp + ")")
+        r = ir_next_tmp()
+        emit_i(r + " = load %MussStr, ptr " + outp)
+        return r
+    if mname == "replace":
+        a0 = spill_val(emit_expr(g_pool[st], lslots, ltypes, is_main), "str")
+        a1 = spill_val(emit_expr(g_pool[st + 1], lslots, ltypes, is_main), "str")
+        outp = alloca_slot("str", "rep")
+        emit_i("call void @muss_rt_str_replace(ptr " + sp + ", ptr " + a0 + ", ptr " + a1 + ", ptr " + outp + ")")
+        r = ir_next_tmp()
+        emit_i(r + " = load %MussStr, ptr " + outp)
+        return r
+    if mname == "repeat":
+        a0 = emit_expr(g_pool[st], lslots, ltypes, is_main)
+        outp = alloca_slot("str", "rpt")
+        emit_i("call void @muss_rt_str_repeat(ptr " + sp + ", i64 " + a0 + ", ptr " + outp + ")")
+        r = ir_next_tmp()
+        emit_i(r + " = load %MussStr, ptr " + outp)
+        return r
+    if mname == "slice":
+        a0 = emit_expr(g_pool[st], lslots, ltypes, is_main)
+        a1 = emit_expr(g_pool[st + 1], lslots, ltypes, is_main)
+        outp = alloca_slot("str", "slc")
+        emit_i("call void @muss_rt_str_slice(ptr " + sp + ", i64 " + a0 + ", i64 " + a1 + ", ptr " + outp + ")")
+        r = ir_next_tmp()
+        emit_i(r + " = load %MussStr, ptr " + outp)
+        return r
+    # upper, lower, trim, reverse
+    outp = alloca_slot("str", "sm")
+    emit_i("call void @muss_rt_str_" + mname + "(ptr " + sp + ", ptr " + outp + ")")
+    r = ir_next_tmp()
+    emit_i(r + " = load %MussStr, ptr " + outp)
+    return r
+
+fn emit_list_method(obj_e: int, lty: str, mname: str, eid: int, lslots: map[str, str], ltypes: map[str, str], is_main: bool) -> str:
+    cnt = g_ei[eid]
+    st = g_eb[eid]
+    el = list_elem_ty(lty)
+    esz = ty_size_bytes(el)
+    if mname == "push":
+        obj_p = emit_lvalue_ptr(obj_e, lslots, ltypes, is_main)
+        ae = g_pool[st]
+        av = emit_expr(ae, lslots, ltypes, is_main)
+        cv = coerce_val(av, g_ety[ae], el)
+        vp = spill_val(cv, el)
+        emit_i("call void @muss_rt_list_push_bytes(ptr " + obj_p + ", i64 " + str(esz) + ", ptr " + vp + ")")
+        return ""
+    if mname == "pop":
+        obj_p = emit_lvalue_ptr(obj_e, lslots, ltypes, is_main)
+        lv = ir_next_tmp()
+        data = ir_next_tmp()
+        ln = ir_next_tmp()
+        nln = ir_next_tmp()
+        ep = ir_next_tmp()
+        val = ir_next_tmp()
+        nlv = ir_next_tmp()
+        emit_i(lv + " = load %MussList, ptr " + obj_p)
+        emit_i(data + " = extractvalue %MussList " + lv + ", 0")
+        emit_i(ln + " = extractvalue %MussList " + lv + ", 1")
+        emit_i(nln + " = sub i64 " + ln + ", 1")
+        emit_i(ep + " = getelementptr inbounds " + llvm_ty(el) + ", ptr " + data + ", i64 " + nln)
+        emit_i(val + " = load " + llvm_ty(el) + ", ptr " + ep)
+        emit_i(nlv + " = insertvalue %MussList " + lv + ", i64 " + nln + ", 1")
+        emit_i("store %MussList " + nlv + ", ptr " + obj_p)
+        return val
+    if mname == "clear":
+        obj_p = emit_lvalue_ptr(obj_e, lslots, ltypes, is_main)
+        lv = ir_next_tmp()
+        nlv = ir_next_tmp()
+        emit_i(lv + " = load %MussList, ptr " + obj_p)
+        emit_i(nlv + " = insertvalue %MussList " + lv + ", i64 0, 1")
+        emit_i("store %MussList " + nlv + ", ptr " + obj_p)
+        return ""
+    if mname == "reverse":
+        obj_p = emit_lvalue_ptr(obj_e, lslots, ltypes, is_main)
+        emit_i("call void @muss_rt_list_reverse(ptr " + obj_p + ", i64 " + str(esz) + ")")
+        return ""
+    if mname == "len":
+        lv = emit_expr(obj_e, lslots, ltypes, is_main)
+        r = ir_next_tmp()
+        emit_i(r + " = extractvalue %MussList " + lv + ", 1")
+        return r
+    if mname == "is_empty":
+        lv = emit_expr(obj_e, lslots, ltypes, is_main)
+        ln = ir_next_tmp()
+        c = ir_next_tmp()
+        r = ir_next_tmp()
+        emit_i(ln + " = extractvalue %MussList " + lv + ", 1")
+        emit_i(c + " = icmp eq i64 " + ln + ", 0")
+        emit_i(r + " = zext i1 " + c + " to i8")
+        return r
+    if mname == "contains":
+        lv = emit_expr(obj_e, lslots, ltypes, is_main)
+        lp = spill_val(lv, lty)
+        ae = g_pool[st]
+        av = coerce_val(emit_expr(ae, lslots, ltypes, is_main), g_ety[ae], el)
+        vp = spill_val(av, el)
+        r = ir_next_tmp()
+        if el == "str":
+            emit_i(r + " = call i8 @muss_rt_list_contains_str(ptr " + lp + ", ptr " + vp + ")")
+        else:
+            emit_i(r + " = call i8 @muss_rt_list_contains_bytes(ptr " + lp + ", i64 " + str(esz) + ", ptr " + vp + ")")
+        return r
+    if mname == "join":
+        lv = emit_expr(obj_e, lslots, ltypes, is_main)
+        lp = spill_val(lv, lty)
+        sep = emit_expr(g_pool[st], lslots, ltypes, is_main)
+        sepp = spill_val(sep, "str")
+        outp = alloca_slot("str", "ljn")
+        emit_i("call void @muss_rt_str_join(ptr " + sepp + ", ptr " + lp + ", ptr " + outp + ")")
+        r = ir_next_tmp()
+        emit_i(r + " = load %MussStr, ptr " + outp)
+        return r
+    if mname == "sort":
+        obj_p = emit_lvalue_ptr(obj_e, lslots, ltypes, is_main)
+        if el == "int":
+            emit_i("call void @muss_rt_list_sort_i64(ptr " + obj_p + ")")
+        elif el == "float":
+            emit_i("call void @muss_rt_list_sort_f64(ptr " + obj_p + ")")
+        elif el == "str":
+            emit_i("call void @muss_rt_list_sort_str(ptr " + obj_p + ")")
+        return ""
+    return ""
+
+fn emit_map_method(obj_e: int, mty: str, mname: str, eid: int, lslots: map[str, str], ltypes: map[str, str], is_main: bool) -> str:
+    mv = emit_expr(obj_e, lslots, ltypes, is_main)
+    st = g_eb[eid]
+    kt = map_key_ty(mty)
+    vt = map_val_ty(mty)
+    if mname == "len":
+        r = ir_next_tmp()
+        emit_i(r + " = call i64 @muss_rt_map_len(ptr " + mv + ")")
+        return r
+    if mname == "clear":
+        emit_i("call void @muss_rt_map_clear(ptr " + mv + ")")
+        return ""
+    if mname == "has" or mname == "contains":
+        ke = g_pool[st]
+        kv = coerce_val(emit_expr(ke, lslots, ltypes, is_main), g_ety[ke], kt)
+        kp = spill_val(kv, kt)
+        r = ir_next_tmp()
+        emit_i(r + " = call i8 @muss_rt_map_has(ptr " + mv + ", ptr " + kp + ")")
+        return r
+    if mname == "remove":
+        ke = g_pool[st]
+        kv = coerce_val(emit_expr(ke, lslots, ltypes, is_main), g_ety[ke], kt)
+        kp = spill_val(kv, kt)
+        emit_i("call void @muss_rt_map_remove(ptr " + mv + ", ptr " + kp + ")")
+        return ""
+    if mname == "get_or":
+        ke = g_pool[st]
+        de = g_pool[st + 1]
+        kv = coerce_val(emit_expr(ke, lslots, ltypes, is_main), g_ety[ke], kt)
+        dv = coerce_val(emit_expr(de, lslots, ltypes, is_main), g_ety[de], vt)
+        kp = spill_val(kv, kt)
+        outp = alloca_slot(vt, "mgo")
+        emit_i("store " + llvm_ty(vt) + " " + dv + ", ptr " + outp)
+        emit_i("call i8 @muss_rt_map_try_get(ptr " + mv + ", ptr " + kp + ", ptr " + outp + ")")
+        r = ir_next_tmp()
+        emit_i(r + " = load " + llvm_ty(vt) + ", ptr " + outp)
+        return r
+    if mname == "keys":
+        outp = alloca_slot("list[" + kt + "]", "mks")
+        emit_i("call void @muss_rt_map_keys(ptr " + mv + ", ptr " + outp + ")")
+        r = ir_next_tmp()
+        emit_i(r + " = load %MussList, ptr " + outp)
+        return r
+    return ""
+
+fn emit_binary(op: str, ae: int, be: int, lslots: map[str, str], ltypes: map[str, str], is_main: bool) -> str:
+    # Short-circuit boolean operators
+    if op == "and":
+        lv = emit_to_bool(emit_expr(ae, lslots, ltypes, is_main), g_ety[ae])
+        rhs_l = ir_next_lbl("and_rhs")
+        end_l = ir_next_lbl("and_end")
+        slot = alloca_slot("bool", "andv")
+        emit_i("store i8 0, ptr " + slot)
+        emit_i("br i1 " + lv + ", label %" + rhs_l + ", label %" + end_l)
+        emit_lbl(rhs_l)
+        rv = emit_to_bool(emit_expr(be, lslots, ltypes, is_main), g_ety[be])
+        rz = ir_next_tmp()
+        emit_i(rz + " = zext i1 " + rv + " to i8")
+        emit_i("store i8 " + rz + ", ptr " + slot)
+        emit_i("br label %" + end_l)
+        emit_lbl(end_l)
+        res = ir_next_tmp()
+        emit_i(res + " = load i8, ptr " + slot)
+        return res
+    if op == "or":
+        lv = emit_to_bool(emit_expr(ae, lslots, ltypes, is_main), g_ety[ae])
+        rhs_l = ir_next_lbl("or_rhs")
+        end_l = ir_next_lbl("or_end")
+        slot = alloca_slot("bool", "orv")
+        emit_i("store i8 1, ptr " + slot)
+        emit_i("br i1 " + lv + ", label %" + end_l + ", label %" + rhs_l)
+        emit_lbl(rhs_l)
+        rv = emit_to_bool(emit_expr(be, lslots, ltypes, is_main), g_ety[be])
+        rz = ir_next_tmp()
+        emit_i(rz + " = zext i1 " + rv + " to i8")
+        emit_i("store i8 " + rz + ", ptr " + slot)
+        emit_i("br label %" + end_l)
+        emit_lbl(end_l)
+        res = ir_next_tmp()
+        emit_i(res + " = load i8, ptr " + slot)
+        return res
+
+    lv = emit_expr(ae, lslots, ltypes, is_main)
+    lt = g_ety[ae]
+    rv = emit_expr(be, lslots, ltypes, is_main)
+    rt = g_ety[be]
+
+    if op == "in" or op == "not in":
+        in_res = "0"
+        if rt == "str":
+            a = spill_val(emit_to_str(lv, lt), "str")
+            b = spill_val(rv, "str")
+            in_res = ir_next_tmp()
+            emit_i(in_res + " = call i8 @muss_rt_str_contains(ptr " + b + ", ptr " + a + ")")
+        elif is_list_ty(rt):
+            el = list_elem_ty(rt)
+            lp = spill_val(rv, rt)
+            vp = spill_val(coerce_val(lv, lt, el), el)
+            in_res = ir_next_tmp()
+            if el == "str":
+                emit_i(in_res + " = call i8 @muss_rt_list_contains_str(ptr " + lp + ", ptr " + vp + ")")
+            else:
+                emit_i(in_res + " = call i8 @muss_rt_list_contains_bytes(ptr " + lp + ", i64 " + str(ty_size_bytes(el)) + ", ptr " + vp + ")")
+        elif is_map_ty(rt):
+            kt = map_key_ty(rt)
+            kp = spill_val(coerce_val(lv, lt, kt), kt)
+            in_res = ir_next_tmp()
+            emit_i(in_res + " = call i8 @muss_rt_map_has(ptr " + rv + ", ptr " + kp + ")")
+        if op == "not in":
+            inv = ir_next_tmp()
+            emit_i(inv + " = xor i8 " + in_res + ", 1")
+            return inv
+        return in_res
+
+    # String concat & comparison
+    if op == "+" and (lt == "str" or rt == "str"):
+        ls = spill_val(emit_to_str(lv, lt), "str")
+        rs = spill_val(emit_to_str(rv, rt), "str")
+        outp = alloca_slot("str", "scat")
+        emit_i("call void @muss_rt_str_concat(ptr " + ls + ", ptr " + rs + ", ptr " + outp + ")")
+        res = ir_next_tmp()
+        emit_i(res + " = load %MussStr, ptr " + outp)
+        return res
+    if lt == "str" and rt == "str":
+        ls = spill_val(lv, "str")
+        rs = spill_val(rv, "str")
+        if op == "==":
+            r = ir_next_tmp()
+            emit_i(r + " = call i8 @muss_rt_str_eq(ptr " + ls + ", ptr " + rs + ")")
+            return r
+        if op == "!=":
+            eq = ir_next_tmp()
+            r = ir_next_tmp()
+            emit_i(eq + " = call i8 @muss_rt_str_eq(ptr " + ls + ", ptr " + rs + ")")
+            emit_i(r + " = xor i8 " + eq + ", 1")
+            return r
+        cmpv = ir_next_tmp()
+        emit_i(cmpv + " = call i64 @muss_rt_str_cmp(ptr " + ls + ", ptr " + rs + ")")
+        pred = "slt"
+        if op == "<=":
+            pred = "sle"
+        elif op == ">":
+            pred = "sgt"
+        elif op == ">=":
+            pred = "sge"
+        c = ir_next_tmp()
+        r = ir_next_tmp()
+        emit_i(c + " = icmp " + pred + " i64 " + cmpv + ", 0")
+        emit_i(r + " = zext i1 " + c + " to i8")
+        return r
+
+    # Division always produces float
+    if op == "/":
+        lf = coerce_val(lv, lt, "float")
+        rf = coerce_val(rv, rt, "float")
+        r = ir_next_tmp()
+        emit_i(r + " = fdiv double " + lf + ", " + rf)
+        return r
+
+    # Float arithmetic & comparison
+    if lt == "float" or rt == "float":
+        lf = coerce_val(lv, lt, "float")
+        rf = coerce_val(rv, rt, "float")
+        r = ir_next_tmp()
+        if op == "+":
+            emit_i(r + " = fadd double " + lf + ", " + rf)
+        elif op == "-":
+            emit_i(r + " = fsub double " + lf + ", " + rf)
+        elif op == "*":
+            emit_i(r + " = fmul double " + lf + ", " + rf)
+        elif op == "%":
+            emit_i(r + " = frem double " + lf + ", " + rf)
+        elif op == "**":
+            emit_i(r + " = call double @llvm.pow.f64(double " + lf + ", double " + rf + ")")
+        else:
+            fp = "oeq"
+            if op == "!=":
+                fp = "one"
+            elif op == "<":
+                fp = "olt"
+            elif op == "<=":
+                fp = "ole"
+            elif op == ">":
+                fp = "ogt"
+            elif op == ">=":
+                fp = "oge"
+            emit_i(r + " = fcmp " + fp + " double " + lf + ", " + rf)
+            z = ir_next_tmp()
+            emit_i(z + " = zext i1 " + r + " to i8")
+            return z
+        return r
+
+    # Bool equality
+    if lt == "bool" and rt == "bool" and (op == "==" or op == "!="):
+        ip = "eq" if op == "==" else "ne"
+        c = ir_next_tmp()
+        z = ir_next_tmp()
+        emit_i(c + " = icmp " + ip + " i8 " + lv + ", " + rv)
+        emit_i(z + " = zext i1 " + c + " to i8")
+        return z
+
+    # Integer arithmetic & comparisons
+    li = coerce_val(lv, lt, "int")
+    ri = coerce_val(rv, rt, "int")
+    r = ir_next_tmp()
+    if op == "+":
+        emit_i(r + " = add i64 " + li + ", " + ri)
+    elif op == "-":
+        emit_i(r + " = sub i64 " + li + ", " + ri)
+    elif op == "*":
+        emit_i(r + " = mul i64 " + li + ", " + ri)
+    elif op == "//":
+        emit_i(r + " = call i64 @muss_rt_floordiv_i64(i64 " + li + ", i64 " + ri + ")")
+    elif op == "%":
+        emit_i(r + " = call i64 @muss_rt_mod_i64(i64 " + li + ", i64 " + ri + ")")
+    elif op == "**":
+        emit_i(r + " = call i64 @muss_rt_pow_i64(i64 " + li + ", i64 " + ri + ")")
+    elif op == "&":
+        emit_i(r + " = and i64 " + li + ", " + ri)
+    elif op == "|":
+        emit_i(r + " = or i64 " + li + ", " + ri)
+    elif op == "^":
+        emit_i(r + " = xor i64 " + li + ", " + ri)
+    elif op == "<<":
+        emit_i(r + " = shl i64 " + li + ", " + ri)
+    elif op == ">>":
+        emit_i(r + " = ashr i64 " + li + ", " + ri)
+    else:
+        ip = "eq"
+        if op == "!=":
+            ip = "ne"
+        elif op == "<":
+            ip = "slt"
+        elif op == "<=":
+            ip = "sle"
+        elif op == ">":
+            ip = "sgt"
+        elif op == ">=":
+            ip = "sge"
+        emit_i(r + " = icmp " + ip + " i64 " + li + ", " + ri)
+        z = ir_next_tmp()
+        emit_i(z + " = zext i1 " + r + " to i8")
+        return z
+    return r
+
+fn emit_expr(eid: int, lslots: map[str, str], ltypes: map[str, str], is_main: bool) -> str:
+    if eid < 0:
+        return "0"
+    k = g_ek[eid]
+    mty = g_ety[eid]
+
+    if k == EX_INT:
+        return str(g_ei[eid])
+    if k == EX_FLOAT:
+        return norm_float_lit(g_es[eid])
+    if k == EX_BOOL:
+        return "1" if g_ei[eid] != 0 else "0"
+    if k == EX_NONE:
+        return "zeroinitializer"
+    if k == EX_STR:
+        return make_str_val(g_es[eid])
+    if k == EX_IDENT:
+        name = g_es[eid]
+        slot = lookup_slot(name, lslots, ltypes)
+        if len(slot) > 0:
+            sym_ty = lookup_slot_ty(name, lslots, ltypes)
+            r = ir_next_tmp()
+            emit_i(r + " = load " + llvm_ty(sym_ty) + ", ptr " + slot)
+            return r
+        if g_mc_ty.has(name):
+            ct = g_mc_ty.get_or(name, "int")
+            if ct == "str":
+                return make_str_val(g_mc_str.get_or(name, ""))
+            return str(g_mc_int.get_or(name, 0))
+        return "0"
+    if k == EX_UNARY:
+        op = g_es[eid]
+        sub = g_ea[eid]
+        sv = emit_expr(sub, lslots, ltypes, is_main)
+        sub_ty = g_ety[sub]
+        if op == "not":
+            b = emit_to_bool(sv, sub_ty)
+            nb = ir_next_tmp()
+            z = ir_next_tmp()
+            emit_i(nb + " = xor i1 " + b + ", 1")
+            emit_i(z + " = zext i1 " + nb + " to i8")
+            return z
+        if op == "-":
+            r = ir_next_tmp()
+            if sub_ty == "float":
+                emit_i(r + " = fneg double " + sv)
+            else:
+                emit_i(r + " = sub i64 0, " + sv)
+            return r
+        if op == "~":
+            r = ir_next_tmp()
+            emit_i(r + " = xor i64 " + sv + ", -1")
+            return r
+        return sv
+    if k == EX_BINARY:
+        return emit_binary(g_es[eid], g_ea[eid], g_eb[eid], lslots, ltypes, is_main)
+    if k == EX_TERNARY:
+        cond = emit_to_bool(emit_expr(g_eb[eid], lslots, ltypes, is_main), g_ety[g_eb[eid]])
+        then_l = ir_next_lbl("tern_t")
+        else_l = ir_next_lbl("tern_e")
+        end_l = ir_next_lbl("tern_d")
+        res_ty = mty if len(mty) > 0 else "int"
+        slot = alloca_slot(res_ty, "tern")
+        emit_i("br i1 " + cond + ", label %" + then_l + ", label %" + else_l)
+        emit_lbl(then_l)
+        tv = coerce_val(emit_expr(g_ea[eid], lslots, ltypes, is_main), g_ety[g_ea[eid]], res_ty)
+        emit_i("store " + llvm_ty(res_ty) + " " + tv + ", ptr " + slot)
+        emit_i("br label %" + end_l)
+        emit_lbl(else_l)
+        ev = coerce_val(emit_expr(g_ec[eid], lslots, ltypes, is_main), g_ety[g_ec[eid]], res_ty)
+        emit_i("store " + llvm_ty(res_ty) + " " + ev + ", ptr " + slot)
+        emit_i("br label %" + end_l)
+        emit_lbl(end_l)
+        r = ir_next_tmp()
+        emit_i(r + " = load " + llvm_ty(res_ty) + ", ptr " + slot)
+        return r
+    if k == EX_LIST:
+        cnt = g_ei[eid]
+        st = g_ea[eid]
+        el = list_elem_ty(mty)
+        esz = ty_size_bytes(el)
+        lp = alloca_slot(mty, "lnew")
+        cap = cnt if cnt > 4 else 4
+        emit_i("call void @muss_rt_list_new(ptr " + lp + ", i64 " + str(esz) + ", i64 " + str(cap) + ")")
+        for i in 0..cnt:
+            ae = g_pool[st + i]
+            av = coerce_val(emit_expr(ae, lslots, ltypes, is_main), g_ety[ae], el)
+            vp = spill_val(av, el)
+            emit_i("call void @muss_rt_list_push_bytes(ptr " + lp + ", i64 " + str(esz) + ", ptr " + vp + ")")
+        r = ir_next_tmp()
+        emit_i(r + " = load %MussList, ptr " + lp)
+        return r
+    if k == EX_MAP:
+        cnt = g_ei[eid]
+        st = g_ea[eid]
+        kt = map_key_ty(mty)
+        vt = map_val_ty(mty)
+        kk = map_key_kind(kt)
+        ks = ty_size_bytes(kt)
+        vs = ty_size_bytes(vt)
+        cap = cnt if cnt > 8 else 8
+        mp = ir_next_tmp()
+        emit_i(mp + " = call ptr @muss_rt_map_new(i32 " + str(kk) + ", i64 " + str(ks) + ", i64 " + str(vs) + ", i64 " + str(cap) + ")")
+        for i in 0..cnt:
+            ke = g_pool[st + i * 2]
+            ve = g_pool[st + i * 2 + 1]
+            kv = coerce_val(emit_expr(ke, lslots, ltypes, is_main), g_ety[ke], kt)
+            vv = coerce_val(emit_expr(ve, lslots, ltypes, is_main), g_ety[ve], vt)
+            kp = spill_val(kv, kt)
+            vp = spill_val(vv, vt)
+            emit_i("call void @muss_rt_map_set(ptr " + mp + ", ptr " + kp + ", ptr " + vp + ")")
+        return mp
+    if k == EX_INDEX:
+        obj = g_ea[eid]
+        ot = g_ety[obj]
+        iv = emit_expr(g_eb[eid], lslots, ltypes, is_main)
+        if ot == "str":
+            sp = spill_val(emit_expr(obj, lslots, ltypes, is_main), "str")
+            outp = alloca_slot("str", "sch")
+            emit_i("call void @muss_rt_str_char_at(ptr " + sp + ", i64 " + iv + ", ptr " + outp + ")")
+            r = ir_next_tmp()
+            emit_i(r + " = load %MussStr, ptr " + outp)
+            return r
+        if is_list_ty(ot):
+            el = list_elem_ty(ot)
+            elt = llvm_ty(el)
+            lv = emit_expr(obj, lslots, ltypes, is_main)
+            lp = spill_val(lv, ot)
+            data = ir_next_tmp()
+            ni = ir_next_tmp()
+            ep = ir_next_tmp()
+            r = ir_next_tmp()
+            emit_i(data + " = extractvalue %MussList " + lv + ", 0")
+            emit_i(ni + " = call i64 @muss_rt_list_norm_idx(ptr " + lp + ", i64 " + iv + ")")
+            emit_i(ep + " = getelementptr inbounds " + elt + ", ptr " + data + ", i64 " + ni)
+            emit_i(r + " = load " + elt + ", ptr " + ep)
+            return r
+        if is_map_ty(ot):
+            kt = map_key_ty(ot)
+            vt = map_val_ty(ot)
+            mv = emit_expr(obj, lslots, ltypes, is_main)
+            kp = spill_val(coerce_val(iv, g_ety[g_eb[eid]], kt), kt)
+            outp = alloca_slot(vt, "mget")
+            emit_i("store " + llvm_ty(vt) + " " + llvm_zero(vt) + ", ptr " + outp)
+            emit_i("call i8 @muss_rt_map_try_get(ptr " + mv + ", ptr " + kp + ", ptr " + outp + ")")
+            r = ir_next_tmp()
+            emit_i(r + " = load " + llvm_ty(vt) + ", ptr " + outp)
+            return r
+        return "0"
+    if k == EX_SLICE:
+        obj = g_ea[eid]
+        ot = g_ety[obj]
+        ov = emit_expr(obj, lslots, ltypes, is_main)
+        if ot == "str":
+            sp = spill_val(ov, "str")
+            se = "0" if g_eb[eid] < 0 else emit_expr(g_eb[eid], lslots, ltypes, is_main)
+            ee = ""
+            if g_ec[eid] < 0:
+                ee = ir_next_tmp()
+                emit_i(ee + " = call i64 @muss_rt_str_len(ptr " + sp + ")")
+            else:
+                ee = emit_expr(g_ec[eid], lslots, ltypes, is_main)
+            outp = alloca_slot("str", "sslc")
+            emit_i("call void @muss_rt_str_slice(ptr " + sp + ", i64 " + se + ", i64 " + ee + ", ptr " + outp + ")")
+            r = ir_next_tmp()
+            emit_i(r + " = load %MussStr, ptr " + outp)
+            return r
+        if is_list_ty(ot):
+            el = list_elem_ty(ot)
+            lp = spill_val(ov, ot)
+            se = "0" if g_eb[eid] < 0 else emit_expr(g_eb[eid], lslots, ltypes, is_main)
+            ee = ""
+            if g_ec[eid] < 0:
+                ee = ir_next_tmp()
+                emit_i(ee + " = extractvalue %MussList " + ov + ", 1")
+            else:
+                ee = emit_expr(g_ec[eid], lslots, ltypes, is_main)
+            outp = alloca_slot(ot, "lslc")
+            emit_i("call void @muss_rt_list_slice(ptr " + lp + ", i64 " + str(ty_size_bytes(el)) + ", i64 " + se + ", i64 " + ee + ", ptr " + outp + ")")
+            r = ir_next_tmp()
+            emit_i(r + " = load %MussList, ptr " + outp)
+            return r
+        return ov
+    if k == EX_CALL:
+        callee = g_ea[eid]
+        cnt = g_ei[eid]
+        st = g_eb[eid]
+        if g_ek[callee] == EX_IDENT:
+            fn_name = g_es[callee]
+            if fn_name == "print":
+                return emit_print_call(eid, false, lslots, ltypes, is_main)
+            if fn_name == "eprint":
+                return emit_print_call(eid, true, lslots, ltypes, is_main)
+            if fn_name == "len":
+                ae = g_pool[st]
+                av = emit_expr(ae, lslots, ltypes, is_main)
+                at = g_ety[ae]
+                r = ir_next_tmp()
+                if at == "str":
+                    sp = spill_val(av, "str")
+                    emit_i(r + " = call i64 @muss_rt_str_len(ptr " + sp + ")")
+                elif is_list_ty(at):
+                    emit_i(r + " = extractvalue %MussList " + av + ", 1")
+                elif is_map_ty(at):
+                    emit_i(r + " = call i64 @muss_rt_map_len(ptr " + av + ")")
+                else:
+                    return "0"
+                return r
+            if fn_name == "str":
+                ae = g_pool[st]
+                av = emit_expr(ae, lslots, ltypes, is_main)
+                return emit_to_str(av, g_ety[ae])
+            if fn_name == "int":
+                ae = g_pool[st]
+                av = emit_expr(ae, lslots, ltypes, is_main)
+                at = g_ety[ae]
+                if at == "str":
+                    sp = spill_val(av, "str")
+                    r = ir_next_tmp()
+                    emit_i(r + " = call i64 @muss_rt_str_to_i64(ptr " + sp + ")")
+                    return r
+                return coerce_val(av, at, "int")
+            if fn_name == "float":
+                ae = g_pool[st]
+                av = emit_expr(ae, lslots, ltypes, is_main)
+                at = g_ety[ae]
+                if at == "str":
+                    sp = spill_val(av, "str")
+                    r = ir_next_tmp()
+                    emit_i(r + " = call double @muss_rt_str_to_f64(ptr " + sp + ")")
+                    return r
+                return coerce_val(av, at, "float")
+            if fn_name == "chr":
+                av = emit_expr(g_pool[st], lslots, ltypes, is_main)
+                outp = alloca_slot("str", "chr")
+                emit_i("call void @muss_rt_chr(i64 " + av + ", ptr " + outp + ")")
+                r = ir_next_tmp()
+                emit_i(r + " = load %MussStr, ptr " + outp)
+                return r
+            if fn_name == "ord":
+                av = emit_expr(g_pool[st], lslots, ltypes, is_main)
+                sp = spill_val(av, "str")
+                r = ir_next_tmp()
+                emit_i(r + " = call i64 @muss_rt_ord(ptr " + sp + ")")
+                return r
+            if fn_name == "hex":
+                av = emit_expr(g_pool[st], lslots, ltypes, is_main)
+                outp = alloca_slot("str", "hx")
+                emit_i("call void @muss_rt_hex(i64 " + av + ", ptr " + outp + ")")
+                r = ir_next_tmp()
+                emit_i(r + " = load %MussStr, ptr " + outp)
+                return r
+            if fn_name == "bin":
+                av = emit_expr(g_pool[st], lslots, ltypes, is_main)
+                outp = alloca_slot("str", "bn")
+                emit_i("call void @muss_rt_bin(i64 " + av + ", ptr " + outp + ")")
+                r = ir_next_tmp()
+                emit_i(r + " = load %MussStr, ptr " + outp)
+                return r
+            if fn_name == "input":
+                pr = make_str_val("") if cnt == 0 else emit_expr(g_pool[st], lslots, ltypes, is_main)
+                prp = spill_val(pr, "str")
+                outp = alloca_slot("str", "inp")
+                emit_i("call void @muss_rt_input(ptr " + prp + ", ptr " + outp + ")")
+                r = ir_next_tmp()
+                emit_i(r + " = load %MussStr, ptr " + outp)
+                return r
+            if fn_name == "abs":
+                ae = g_pool[st]
+                av = emit_expr(ae, lslots, ltypes, is_main)
+                if g_ety[ae] == "float":
+                    r = ir_next_tmp()
+                    emit_i(r + " = call double @llvm.fabs.f64(double " + av + ")")
+                    return r
+                c = ir_next_tmp()
+                ng = ir_next_tmp()
+                r = ir_next_tmp()
+                emit_i(c + " = icmp slt i64 " + av + ", 0")
+                emit_i(ng + " = sub i64 0, " + av)
+                emit_i(r + " = select i1 " + c + ", i64 " + ng + ", i64 " + av)
+                return r
+            if fn_name == "min" or fn_name == "max":
+                a0 = emit_expr(g_pool[st], lslots, ltypes, is_main)
+                a1 = emit_expr(g_pool[st + 1], lslots, ltypes, is_main)
+                op = "slt" if fn_name == "min" else "sgt"
+                c = ir_next_tmp()
+                r = ir_next_tmp()
+                emit_i(c + " = icmp " + op + " i64 " + a0 + ", " + a1)
+                emit_i(r + " = select i1 " + c + ", i64 " + a0 + ", i64 " + a1)
+                return r
+            # User-defined function call
+            fidx = g_fn_idx_map.get_or(fn_name, -1)
+            if fidx >= 0:
+                ps = g_fn_pstart[fidx]
+                ret_ty = g_fn_ret[fidx]
+                parts: list[str] = []
+                for i in 0..cnt:
+                    ae = g_pool[st + i]
+                    pt = g_p_type[ps + i]
+                    av = coerce_val(emit_expr(ae, lslots, ltypes, is_main), g_ety[ae], pt)
+                    parts.push(llvm_ty(pt) + " " + av)
+                if ret_ty == "void":
+                    emit_i("call void @mf_" + fn_name + "(" + parts.join(", ") + ")")
+                    return ""
+                r = ir_next_tmp()
+                emit_i(r + " = call " + llvm_ty(ret_ty) + " @mf_" + fn_name + "(" + parts.join(", ") + ")")
+                return r
+        return "0"
+    if k == EX_METHOD:
+        obj = g_ea[eid]
+        mname = g_es[eid]
+        if g_ek[obj] == EX_IDENT and is_native_module(g_es[obj]):
+            return emit_mod_call(g_es[obj], mname, eid, lslots, ltypes, is_main)
+        ot = g_ety[obj]
+        if ot == "str":
+            ov = emit_expr(obj, lslots, ltypes, is_main)
+            return emit_str_method(ov, mname, eid, lslots, ltypes, is_main)
+        if is_list_ty(ot):
+            return emit_list_method(obj, ot, mname, eid, lslots, ltypes, is_main)
+        if is_map_ty(ot):
+            return emit_map_method(obj, ot, mname, eid, lslots, ltypes, is_main)
+        return "0"
+    return "0"
+
+fn emit_compound_op(op: str, cur: str, rhs: str, mty: str) -> str:
+    if op == "+=":
+        if mty == "str":
+            ap = spill_val(cur, "str")
+            bp = spill_val(rhs, "str")
+            outp = alloca_slot("str", "cat")
+            emit_i("call void @muss_rt_str_concat(ptr " + ap + ", ptr " + bp + ", ptr " + outp + ")")
+            r = ir_next_tmp()
+            emit_i(r + " = load %MussStr, ptr " + outp)
+            return r
+        r = ir_next_tmp()
+        emit_i(r + (" = fadd double " if mty == "float" else " = add i64 ") + cur + ", " + rhs)
+        return r
+    if op == "-=":
+        r = ir_next_tmp()
+        emit_i(r + (" = fsub double " if mty == "float" else " = sub i64 ") + cur + ", " + rhs)
+        return r
+    if op == "*=":
+        r = ir_next_tmp()
+        emit_i(r + (" = fmul double " if mty == "float" else " = mul i64 ") + cur + ", " + rhs)
+        return r
+    if op == "/=":
+        r = ir_next_tmp()
+        emit_i(r + " = fdiv double " + cur + ", " + rhs)
+        return r
+    if op == "//=":
+        r = ir_next_tmp()
+        emit_i(r + " = call i64 @muss_rt_floordiv_i64(i64 " + cur + ", i64 " + rhs + ")")
+        return r
+    if op == "%=":
+        r = ir_next_tmp()
+        if mty == "float":
+            emit_i(r + " = frem double " + cur + ", " + rhs)
+        else:
+            emit_i(r + " = call i64 @muss_rt_mod_i64(i64 " + cur + ", i64 " + rhs + ")")
+        return r
+    return rhs
+
+fn emit_block(bid: int, lslots: map[str, str], ltypes: map[str, str], is_main: bool, ret_ty: str, brk_lbl: str, cont_lbl: str):
+    if bid < 0:
+        return
+    st = g_blk_start[bid]
+    cnt = g_blk_len[bid]
+    for i in 0..cnt:
+        if g_ir_term[0] != 0:
+            break
+        emit_stmt(g_pool[st + i], lslots, ltypes, is_main, ret_ty, brk_lbl, cont_lbl)
+
+fn emit_stmt(sid: int, lslots: map[str, str], ltypes: map[str, str], is_main: bool, ret_ty: str, brk_lbl: str, cont_lbl: str):
+    k = g_sk[sid]
+    if k == ST_PASS:
+        return
+    if k == ST_BREAK:
+        if len(brk_lbl) > 0:
+            emit_i("br label %" + brk_lbl)
+            g_ir_term[0] = 1
+        return
+    if k == ST_CONTINUE:
+        if len(cont_lbl) > 0:
+            emit_i("br label %" + cont_lbl)
+            g_ir_term[0] = 1
+        return
+    if k == ST_RETURN:
+        if ret_ty == "void" or g_sa[sid] < 0:
+            emit_i("ret void")
+        else:
+            ae = g_sa[sid]
+            av = coerce_val(emit_expr(ae, lslots, ltypes, is_main), g_ety[ae], ret_ty)
+            emit_i("ret " + llvm_ty(ret_ty) + " " + av)
+        g_ir_term[0] = 1
+        return
+    if k == ST_ASSERT:
+        ae = g_sa[sid]
+        cond = emit_to_bool(emit_expr(ae, lslots, ltypes, is_main), g_ety[ae])
+        cz = ir_next_tmp()
+        emit_i(cz + " = zext i1 " + cond + " to i8")
+        msg = make_str_val("assertion failed") if g_sb[sid] < 0 else emit_expr(g_sb[sid], lslots, ltypes, is_main)
+        mp = spill_val(msg, "str")
+        emit_i("call void @muss_rt_assert(i8 " + cz + ", ptr " + mp + ")")
+        return
+    if k == ST_EXPR:
+        emit_expr(g_sa[sid], lslots, ltypes, is_main)
+        return
+    if k == ST_ASSIGN:
+        ss = g_ss[sid]
+        vname = split_assign_ss(ss, 0)
+        ann = split_assign_ss(ss, 1)
+        op = split_assign_ss(ss, 2)
+        rhs = g_sa[sid]
+        rv = emit_expr(rhs, lslots, ltypes, is_main)
+        rt = g_ety[rhs]
+        target_ty = ann if len(ann) > 0 else rt
+        if lslots.has(vname):
+            target_ty = ltypes.get_or(vname, target_ty)
+        elif is_main and g_gv_ty.has(vname):
+            target_ty = g_gv_ty.get_or(vname, target_ty)
+        slot = get_or_create_slot(vname, target_ty, lslots, ltypes, is_main)
+        cv = coerce_val(rv, rt, target_ty)
+        lt = llvm_ty(target_ty)
+        if op == "=":
+            emit_i("store " + lt + " " + cv + ", ptr " + slot)
+        else:
+            cur = ir_next_tmp()
+            emit_i(cur + " = load " + lt + ", ptr " + slot)
+            nv = emit_compound_op(op, cur, cv, target_ty)
+            emit_i("store " + lt + " " + nv + ", ptr " + slot)
+        return
+    if k == ST_INDEX_ASSIGN:
+        obj = g_sa[sid]
+        idx = g_sb[sid]
+        rhs = g_sc[sid]
+        op = g_ss[sid]
+        ot = g_ety[obj]
+        iv = emit_expr(idx, lslots, ltypes, is_main)
+        rv = emit_expr(rhs, lslots, ltypes, is_main)
+        if is_list_ty(ot):
+            el = list_elem_ty(ot)
+            elt = llvm_ty(el)
+            obj_p = emit_lvalue_ptr(obj, lslots, ltypes, is_main)
+            lv = ir_next_tmp()
+            data = ir_next_tmp()
+            ni = ir_next_tmp()
+            ep = ir_next_tmp()
+            emit_i(lv + " = load %MussList, ptr " + obj_p)
+            emit_i(data + " = extractvalue %MussList " + lv + ", 0")
+            emit_i(ni + " = call i64 @muss_rt_list_norm_idx(ptr " + obj_p + ", i64 " + iv + ")")
+            emit_i(ep + " = getelementptr inbounds " + elt + ", ptr " + data + ", i64 " + ni)
+            cv = coerce_val(rv, g_ety[rhs], el)
+            if op == "=":
+                emit_i("store " + elt + " " + cv + ", ptr " + ep)
+            else:
+                cur = ir_next_tmp()
+                emit_i(cur + " = load " + elt + ", ptr " + ep)
+                nv = emit_compound_op(op, cur, cv, el)
+                emit_i("store " + elt + " " + nv + ", ptr " + ep)
+        elif is_map_ty(ot):
+            kt = map_key_ty(ot)
+            vt = map_val_ty(ot)
+            mv = emit_expr(obj, lslots, ltypes, is_main)
+            kp = spill_val(coerce_val(iv, g_ety[idx], kt), kt)
+            cv = coerce_val(rv, g_ety[rhs], vt)
+            if op == "=":
+                vp = spill_val(cv, vt)
+                emit_i("call void @muss_rt_map_set(ptr " + mv + ", ptr " + kp + ", ptr " + vp + ")")
+            else:
+                curp = alloca_slot(vt, "mold")
+                emit_i("store " + llvm_ty(vt) + " " + llvm_zero(vt) + ", ptr " + curp)
+                emit_i("call i8 @muss_rt_map_try_get(ptr " + mv + ", ptr " + kp + ", ptr " + curp + ")")
+                cur = ir_next_tmp()
+                emit_i(cur + " = load " + llvm_ty(vt) + ", ptr " + curp)
+                nv = emit_compound_op(op, cur, cv, vt)
+                vp = spill_val(nv, vt)
+                emit_i("call void @muss_rt_map_set(ptr " + mv + ", ptr " + kp + ", ptr " + vp + ")")
+        return
+    if k == ST_IF:
+        cond = emit_to_bool(emit_expr(g_sa[sid], lslots, ltypes, is_main), g_ety[g_sa[sid]])
+        then_l = ir_next_lbl("if_t")
+        else_l = ir_next_lbl("if_e")
+        end_l = ir_next_lbl("if_d")
+        has_else = g_sc[sid] >= 0
+        emit_i("br i1 " + cond + ", label %" + then_l + ", label %" + (else_l if has_else else end_l))
+        emit_lbl(then_l)
+        emit_block(g_sb[sid], lslots, ltypes, is_main, ret_ty, brk_lbl, cont_lbl)
+        if g_ir_term[0] == 0:
+            emit_i("br label %" + end_l)
+        if has_else:
+            emit_lbl(else_l)
+            emit_block(g_sc[sid], lslots, ltypes, is_main, ret_ty, brk_lbl, cont_lbl)
+            if g_ir_term[0] == 0:
+                emit_i("br label %" + end_l)
+        emit_lbl(end_l)
+        return
+    if k == ST_WHILE:
+        cond_l = ir_next_lbl("wh_c")
+        body_l = ir_next_lbl("wh_b")
+        end_l = ir_next_lbl("wh_d")
+        emit_i("br label %" + cond_l)
+        emit_lbl(cond_l)
+        cond = emit_to_bool(emit_expr(g_sa[sid], lslots, ltypes, is_main), g_ety[g_sa[sid]])
+        emit_i("br i1 " + cond + ", label %" + body_l + ", label %" + end_l)
+        emit_lbl(body_l)
+        emit_block(g_sb[sid], lslots, ltypes, is_main, ret_ty, end_l, cond_l)
+        if g_ir_term[0] == 0:
+            emit_i("br label %" + cond_l)
+        emit_lbl(end_l)
+        return
+    if k == ST_FOR_RANGE:
+        sv = emit_expr(g_sa[sid], lslots, ltypes, is_main)
+        ev = emit_expr(g_sb[sid], lslots, ltypes, is_main)
+        vname = g_ss[sid]
+        incl = g_sd[sid] != 0
+        slot = get_or_create_slot(vname, "int", lslots, ltypes, is_main)
+        emit_i("store i64 " + sv + ", ptr " + slot)
+        cond_l = ir_next_lbl("fr_c")
+        body_l = ir_next_lbl("fr_b")
+        step_l = ir_next_lbl("fr_s")
+        end_l = ir_next_lbl("fr_d")
+        emit_i("br label %" + cond_l)
+        emit_lbl(cond_l)
+        cv = ir_next_tmp()
+        c = ir_next_tmp()
+        emit_i(cv + " = load i64, ptr " + slot)
+        pred = "sle" if incl else "slt"
+        emit_i(c + " = icmp " + pred + " i64 " + cv + ", " + ev)
+        emit_i("br i1 " + c + ", label %" + body_l + ", label %" + end_l)
+        emit_lbl(body_l)
+        emit_block(g_sc[sid], lslots, ltypes, is_main, ret_ty, end_l, step_l)
+        if g_ir_term[0] == 0:
+            emit_i("br label %" + step_l)
+        emit_lbl(step_l)
+        cv2 = ir_next_tmp()
+        nv = ir_next_tmp()
+        emit_i(cv2 + " = load i64, ptr " + slot)
+        emit_i(nv + " = add i64 " + cv2 + ", 1")
+        emit_i("store i64 " + nv + ", ptr " + slot)
+        emit_i("br label %" + cond_l)
+        emit_lbl(end_l)
+        return
+    if k == ST_FOR_ITER:
+        iter_e = g_sa[sid]
+        it = g_ety[iter_e]
+        iv = emit_expr(iter_e, lslots, ltypes, is_main)
+        vname = g_ss[sid]
+        is_str_it = (it == "str")
+        el = "str" if is_str_it else list_elem_ty(it)
+        iter_slot = spill_val(iv, it)
+        idx_slot = alloca_slot("int", "fi_i")
+        emit_i("store i64 0, ptr " + idx_slot)
+        vslot = get_or_create_slot(vname, el, lslots, ltypes, is_main)
+        len_v = ir_next_tmp()
+        if is_str_it:
+            emit_i(len_v + " = call i64 @muss_rt_str_len(ptr " + iter_slot + ")")
+        else:
+            emit_i(len_v + " = extractvalue %MussList " + iv + ", 1")
+        cond_l = ir_next_lbl("fi_c")
+        body_l = ir_next_lbl("fi_b")
+        step_l = ir_next_lbl("fi_s")
+        end_l = ir_next_lbl("fi_d")
+        emit_i("br label %" + cond_l)
+        emit_lbl(cond_l)
+        ci = ir_next_tmp()
+        c = ir_next_tmp()
+        emit_i(ci + " = load i64, ptr " + idx_slot)
+        emit_i(c + " = icmp slt i64 " + ci + ", " + len_v)
+        emit_i("br i1 " + c + ", label %" + body_l + ", label %" + end_l)
+        emit_lbl(body_l)
+        if is_str_it:
+            emit_i("call void @muss_rt_str_char_at(ptr " + iter_slot + ", i64 " + ci + ", ptr " + vslot + ")")
+        else:
+            elt = llvm_ty(el)
+            lv2 = ir_next_tmp()
+            data = ir_next_tmp()
+            ep = ir_next_tmp()
+            elem_v = ir_next_tmp()
+            emit_i(lv2 + " = load %MussList, ptr " + iter_slot)
+            emit_i(data + " = extractvalue %MussList " + lv2 + ", 0")
+            emit_i(ep + " = getelementptr inbounds " + elt + ", ptr " + data + ", i64 " + ci)
+            emit_i(elem_v + " = load " + elt + ", ptr " + ep)
+            emit_i("store " + elt + " " + elem_v + ", ptr " + vslot)
+        emit_block(g_sb[sid], lslots, ltypes, is_main, ret_ty, end_l, step_l)
+        if g_ir_term[0] == 0:
+            emit_i("br label %" + step_l)
+        emit_lbl(step_l)
+        ci2 = ir_next_tmp()
+        ni = ir_next_tmp()
+        emit_i(ci2 + " = load i64, ptr " + idx_slot)
+        emit_i(ni + " = add i64 " + ci2 + ", 1")
+        emit_i("store i64 " + ni + ", ptr " + idx_slot)
+        emit_i("br label %" + cond_l)
+        emit_lbl(end_l)
+        return
+    if k == ST_MATCH:
+        scrut_e = g_sa[sid]
+        st = g_ety[scrut_e]
+        sv = emit_expr(scrut_e, lslots, ltypes, is_main)
+        tstart = g_sb[sid]
+        acnt = g_sc[sid]
+        end_l = ir_next_lbl("m_end")
+        for i in 0..acnt:
+            pat = g_pool[tstart + i * 3]
+            blk = g_pool[tstart + i * 3 + 1]
+            wild = g_pool[tstart + i * 3 + 2]
+            if wild != 0:
+                emit_block(blk, lslots, ltypes, is_main, ret_ty, brk_lbl, cont_lbl)
+                if g_ir_term[0] == 0:
+                    emit_i("br label %" + end_l)
+                break
+            hit_l = ir_next_lbl("m_hit")
+            nxt_l = ir_next_lbl("m_nxt")
+            pv = emit_expr(pat, lslots, ltypes, is_main)
+            cmp_b = ""
+            if st == "str":
+                sp1 = spill_val(sv, "str")
+                sp2 = spill_val(pv, "str")
+                eq = ir_next_tmp()
+                cmp_b = ir_next_tmp()
+                emit_i(eq + " = call i8 @muss_rt_str_eq(ptr " + sp1 + ", ptr " + sp2 + ")")
+                emit_i(cmp_b + " = icmp ne i8 " + eq + ", 0")
+            elif st == "float":
+                cmp_b = ir_next_tmp()
+                emit_i(cmp_b + " = fcmp oeq double " + sv + ", " + pv)
+            elif st == "bool":
+                cmp_b = ir_next_tmp()
+                emit_i(cmp_b + " = icmp eq i8 " + sv + ", " + pv)
+            else:
+                cmp_b = ir_next_tmp()
+                emit_i(cmp_b + " = icmp eq i64 " + sv + ", " + pv)
+            emit_i("br i1 " + cmp_b + ", label %" + hit_l + ", label %" + nxt_l)
+            emit_lbl(hit_l)
+            emit_block(blk, lslots, ltypes, is_main, ret_ty, brk_lbl, cont_lbl)
+            if g_ir_term[0] == 0:
+                emit_i("br label %" + end_l)
+            emit_lbl(nxt_l)
+        if g_ir_term[0] == 0:
+            emit_i("br label %" + end_l)
+        emit_lbl(end_l)
+
+fn target_triple() -> str:
+    if os.is_windows():
+        return "x86_64-w64-windows-gnu"
+    if os.is_macos():
+        if os.arch() == "aarch64":
+            return "arm64-apple-macosx14.0.0"
+        return "x86_64-apple-macosx13.0.0"
+    if os.arch() == "aarch64":
+        return "aarch64-unknown-linux-gnu"
+    return "x86_64-unknown-linux-gnu"
+
+fn emit_rt_decls():
+    g_ir_out.push("%MussStr = type { ptr, i64 }\n")
+    g_ir_out.push("%MussList = type { ptr, i64, i64 }\n\n")
+    g_ir_out.push("declare void @muss_rt_init(i32, ptr)\n")
+    g_ir_out.push("declare void @muss_rt_panic(ptr)\n")
+    g_ir_out.push("declare void @muss_rt_assert(i8, ptr)\n")
+    g_ir_out.push("declare void @muss_rt_print_i64(i64)\n")
+    g_ir_out.push("declare void @muss_rt_print_f64(double)\n")
+    g_ir_out.push("declare void @muss_rt_print_bool(i8)\n")
+    g_ir_out.push("declare void @muss_rt_print_str(ptr)\n")
+    g_ir_out.push("declare void @muss_rt_print_space()\n")
+    g_ir_out.push("declare void @muss_rt_print_nl()\n")
+    g_ir_out.push("declare void @muss_rt_eprint_i64(i64)\n")
+    g_ir_out.push("declare void @muss_rt_eprint_f64(double)\n")
+    g_ir_out.push("declare void @muss_rt_eprint_bool(i8)\n")
+    g_ir_out.push("declare void @muss_rt_eprint_str(ptr)\n")
+    g_ir_out.push("declare void @muss_rt_eprint_space()\n")
+    g_ir_out.push("declare void @muss_rt_eprint_nl()\n")
+    g_ir_out.push("declare void @muss_rt_input(ptr, ptr)\n")
+    g_ir_out.push("declare void @muss_rt_str_concat(ptr, ptr, ptr)\n")
+    g_ir_out.push("declare i8 @muss_rt_str_eq(ptr, ptr)\n")
+    g_ir_out.push("declare i64 @muss_rt_str_cmp(ptr, ptr)\n")
+    g_ir_out.push("declare void @muss_rt_str_char_at(ptr, i64, ptr)\n")
+    g_ir_out.push("declare void @muss_rt_str_slice(ptr, i64, i64, ptr)\n")
+    g_ir_out.push("declare void @muss_rt_str_upper(ptr, ptr)\n")
+    g_ir_out.push("declare void @muss_rt_str_lower(ptr, ptr)\n")
+    g_ir_out.push("declare void @muss_rt_str_trim(ptr, ptr)\n")
+    g_ir_out.push("declare void @muss_rt_str_reverse(ptr, ptr)\n")
+    g_ir_out.push("declare void @muss_rt_str_replace(ptr, ptr, ptr, ptr)\n")
+    g_ir_out.push("declare void @muss_rt_str_repeat(ptr, i64, ptr)\n")
+    g_ir_out.push("declare i8 @muss_rt_str_contains(ptr, ptr)\n")
+    g_ir_out.push("declare i8 @muss_rt_str_starts_with(ptr, ptr)\n")
+    g_ir_out.push("declare i8 @muss_rt_str_ends_with(ptr, ptr)\n")
+    g_ir_out.push("declare i64 @muss_rt_str_index_of(ptr, ptr)\n")
+    g_ir_out.push("declare i64 @muss_rt_str_len(ptr)\n")
+    g_ir_out.push("declare void @muss_rt_str_split(ptr, ptr, ptr)\n")
+    g_ir_out.push("declare void @muss_rt_str_join(ptr, ptr, ptr)\n")
+    g_ir_out.push("declare void @muss_rt_i64_to_str(i64, ptr)\n")
+    g_ir_out.push("declare void @muss_rt_f64_to_str(double, ptr)\n")
+    g_ir_out.push("declare void @muss_rt_bool_to_str(i8, ptr)\n")
+    g_ir_out.push("declare i64 @muss_rt_str_to_i64(ptr)\n")
+    g_ir_out.push("declare double @muss_rt_str_to_f64(ptr)\n")
+    g_ir_out.push("declare void @muss_rt_chr(i64, ptr)\n")
+    g_ir_out.push("declare i64 @muss_rt_ord(ptr)\n")
+    g_ir_out.push("declare void @muss_rt_hex(i64, ptr)\n")
+    g_ir_out.push("declare void @muss_rt_bin(i64, ptr)\n")
+    g_ir_out.push("declare i64 @muss_rt_pow_i64(i64, i64)\n")
+    g_ir_out.push("declare i64 @muss_rt_floordiv_i64(i64, i64)\n")
+    g_ir_out.push("declare i64 @muss_rt_mod_i64(i64, i64)\n")
+    g_ir_out.push("declare void @muss_rt_list_new(ptr, i64, i64)\n")
+    g_ir_out.push("declare void @muss_rt_list_push_bytes(ptr, i64, ptr)\n")
+    g_ir_out.push("declare i64 @muss_rt_list_norm_idx(ptr, i64)\n")
+    g_ir_out.push("declare void @muss_rt_list_slice(ptr, i64, i64, i64, ptr)\n")
+    g_ir_out.push("declare void @muss_rt_list_reverse(ptr, i64)\n")
+    g_ir_out.push("declare void @muss_rt_list_sort_i64(ptr)\n")
+    g_ir_out.push("declare void @muss_rt_list_sort_f64(ptr)\n")
+    g_ir_out.push("declare void @muss_rt_list_sort_str(ptr)\n")
+    g_ir_out.push("declare i8 @muss_rt_list_contains_bytes(ptr, i64, ptr)\n")
+    g_ir_out.push("declare i8 @muss_rt_list_contains_str(ptr, ptr)\n")
+    g_ir_out.push("declare void @muss_rt_list_format_i64(ptr, ptr)\n")
+    g_ir_out.push("declare void @muss_rt_list_format_f64(ptr, ptr)\n")
+    g_ir_out.push("declare void @muss_rt_list_format_bool(ptr, ptr)\n")
+    g_ir_out.push("declare void @muss_rt_list_format_str(ptr, ptr)\n")
+    g_ir_out.push("declare ptr @muss_rt_map_new(i32, i64, i64, i64)\n")
+    g_ir_out.push("declare void @muss_rt_map_set(ptr, ptr, ptr)\n")
+    g_ir_out.push("declare i8 @muss_rt_map_try_get(ptr, ptr, ptr)\n")
+    g_ir_out.push("declare i8 @muss_rt_map_has(ptr, ptr)\n")
+    g_ir_out.push("declare void @muss_rt_map_remove(ptr, ptr)\n")
+    g_ir_out.push("declare i64 @muss_rt_map_len(ptr)\n")
+    g_ir_out.push("declare void @muss_rt_map_clear(ptr)\n")
+    g_ir_out.push("declare void @muss_rt_map_keys(ptr, ptr)\n")
+    g_ir_out.push("declare void @muss_rt_io_read_line(ptr)\n")
+    g_ir_out.push("declare void @muss_rt_io_write(ptr)\n")
+    g_ir_out.push("declare void @muss_rt_io_writeln(ptr)\n")
+    g_ir_out.push("declare void @muss_rt_io_eprintln(ptr)\n")
+    g_ir_out.push("declare void @muss_rt_io_flush()\n")
+    g_ir_out.push("declare void @muss_rt_fs_read_file(ptr, ptr)\n")
+    g_ir_out.push("declare i8 @muss_rt_fs_write_file(ptr, ptr)\n")
+    g_ir_out.push("declare i8 @muss_rt_fs_append_file(ptr, ptr)\n")
+    g_ir_out.push("declare i8 @muss_rt_fs_exists(ptr)\n")
+    g_ir_out.push("declare i8 @muss_rt_fs_is_file(ptr)\n")
+    g_ir_out.push("declare i8 @muss_rt_fs_is_dir(ptr)\n")
+    g_ir_out.push("declare i8 @muss_rt_fs_remove_file(ptr)\n")
+    g_ir_out.push("declare void @muss_rt_fs_list_dir(ptr, ptr)\n")
+    g_ir_out.push("declare i8 @muss_rt_fs_mkdir(ptr)\n")
+    g_ir_out.push("declare i8 @muss_rt_fs_mkdir_all(ptr)\n")
+    g_ir_out.push("declare i8 @muss_rt_fs_rmdir(ptr)\n")
+    g_ir_out.push("declare i8 @muss_rt_fs_rename(ptr, ptr)\n")
+    g_ir_out.push("declare i64 @muss_rt_fs_file_size(ptr)\n")
+    g_ir_out.push("declare i8 @muss_rt_fs_copy_file(ptr, ptr)\n")
+    g_ir_out.push("declare void @muss_rt_fs_read_lines(ptr, ptr)\n")
+    g_ir_out.push("declare i8 @muss_rt_fs_write_lines(ptr, ptr)\n")
+    g_ir_out.push("declare void @muss_rt_path_join(ptr, ptr, ptr)\n")
+    g_ir_out.push("declare void @muss_rt_path_basename(ptr, ptr)\n")
+    g_ir_out.push("declare void @muss_rt_path_dirname(ptr, ptr)\n")
+    g_ir_out.push("declare void @muss_rt_path_ext(ptr, ptr)\n")
+    g_ir_out.push("declare void @muss_rt_path_stem(ptr, ptr)\n")
+    g_ir_out.push("declare i8 @muss_rt_path_is_abs(ptr)\n")
+    g_ir_out.push("declare void @muss_rt_path_normalize(ptr, ptr)\n")
+    g_ir_out.push("declare void @muss_rt_path_to_posix(ptr, ptr)\n")
+    g_ir_out.push("declare void @muss_rt_path_with_ext(ptr, ptr, ptr)\n")
+    g_ir_out.push("declare void @muss_rt_os_name(ptr)\n")
+    g_ir_out.push("declare void @muss_rt_os_arch(ptr)\n")
+    g_ir_out.push("declare i8 @muss_rt_os_is_windows()\n")
+    g_ir_out.push("declare i8 @muss_rt_os_is_macos()\n")
+    g_ir_out.push("declare i8 @muss_rt_os_is_linux()\n")
+    g_ir_out.push("declare i8 @muss_rt_os_is_unix()\n")
+    g_ir_out.push("declare void @muss_rt_os_path_sep(ptr)\n")
+    g_ir_out.push("declare void @muss_rt_os_line_ending(ptr)\n")
+    g_ir_out.push("declare i64 @muss_rt_os_pid()\n")
+    g_ir_out.push("declare i64 @muss_rt_os_cpu_count()\n")
+    g_ir_out.push("declare void @muss_rt_os_cwd(ptr)\n")
+    g_ir_out.push("declare i8 @muss_rt_os_chdir(ptr)\n")
+    g_ir_out.push("declare void @muss_rt_os_home_dir(ptr)\n")
+    g_ir_out.push("declare void @muss_rt_os_temp_dir(ptr)\n")
+    g_ir_out.push("declare void @muss_rt_os_env(ptr, ptr)\n")
+    g_ir_out.push("declare void @muss_rt_os_env_or(ptr, ptr, ptr)\n")
+    g_ir_out.push("declare i8 @muss_rt_os_set_env(ptr, ptr)\n")
+    g_ir_out.push("declare i64 @muss_rt_os_exec(ptr)\n")
+    g_ir_out.push("declare void @muss_rt_os_exec_output(ptr, ptr)\n")
+    g_ir_out.push("declare void @muss_rt_os_exit(i64)\n")
+    g_ir_out.push("declare void @muss_rt_sys_args(ptr)\n")
+    g_ir_out.push("declare void @muss_rt_crypto_sha256(ptr, ptr)\n")
+    g_ir_out.push("declare i64 @muss_rt_crypto_crc32(ptr)\n")
+    g_ir_out.push("declare i64 @muss_rt_crypto_fnv1a(ptr)\n")
+    g_ir_out.push("declare void @muss_rt_crypto_uuid4(ptr)\n")
+    g_ir_out.push("declare void @muss_rt_crypto_random_hex(i64, ptr)\n")
+    g_ir_out.push("declare void @muss_rt_enc_base64_encode(ptr, ptr)\n")
+    g_ir_out.push("declare void @muss_rt_enc_base64_decode(ptr, ptr)\n")
+    g_ir_out.push("declare void @muss_rt_enc_hex_encode(ptr, ptr)\n")
+    g_ir_out.push("declare void @muss_rt_enc_hex_decode(ptr, ptr)\n")
+    g_ir_out.push("declare void @muss_rt_enc_url_encode(ptr, ptr)\n")
+    g_ir_out.push("declare void @muss_rt_enc_url_decode(ptr, ptr)\n")
+    g_ir_out.push("declare i8 @muss_rt_term_enable_ansi()\n")
+    g_ir_out.push("declare i8 @muss_rt_term_is_tty()\n")
+    g_ir_out.push("declare void @muss_rt_term_red(ptr, ptr)\n")
+    g_ir_out.push("declare void @muss_rt_term_green(ptr, ptr)\n")
+    g_ir_out.push("declare void @muss_rt_term_yellow(ptr, ptr)\n")
+    g_ir_out.push("declare void @muss_rt_term_blue(ptr, ptr)\n")
+    g_ir_out.push("declare void @muss_rt_term_magenta(ptr, ptr)\n")
+    g_ir_out.push("declare void @muss_rt_term_cyan(ptr, ptr)\n")
+    g_ir_out.push("declare void @muss_rt_term_gray(ptr, ptr)\n")
+    g_ir_out.push("declare void @muss_rt_term_bold(ptr, ptr)\n")
+    g_ir_out.push("declare void @muss_rt_term_dim(ptr, ptr)\n")
+    g_ir_out.push("declare void @muss_rt_term_underline(ptr, ptr)\n")
+    g_ir_out.push("declare void @muss_rt_term_strip_ansi(ptr, ptr)\n")
+    g_ir_out.push("declare void @muss_rt_csv_parse_line(ptr, ptr)\n")
+    g_ir_out.push("declare void @muss_rt_csv_stringify_line(ptr, ptr)\n")
+    g_ir_out.push("declare void @muss_rt_json_escape(ptr, ptr)\n")
+    g_ir_out.push("declare i8 @muss_rt_json_is_valid(ptr)\n")
+    g_ir_out.push("declare void @muss_rt_json_get(ptr, ptr, ptr)\n")
+    g_ir_out.push("declare ptr @muss_rt_json_parse_map(ptr)\n")
+    g_ir_out.push("declare void @muss_rt_json_stringify_map(ptr, ptr)\n")
+    g_ir_out.push("declare void @muss_rt_json_stringify_list_int(ptr, ptr)\n")
+    g_ir_out.push("declare void @muss_rt_json_stringify_list_str(ptr, ptr)\n")
+    g_ir_out.push("declare double @muss_rt_time_now_ms()\n")
+    g_ir_out.push("declare double @muss_rt_time_now_us()\n")
+    g_ir_out.push("declare i64 @muss_rt_time_now_ns()\n")
+    g_ir_out.push("declare i64 @muss_rt_time_epoch_sec()\n")
+    g_ir_out.push("declare void @muss_rt_time_iso_utc(ptr)\n")
+    g_ir_out.push("declare double @muss_rt_math_clamp(double, double, double)\n")
+    g_ir_out.push("declare double @muss_rt_math_lerp(double, double, double)\n")
+    g_ir_out.push("declare double @muss_rt_math_degrees(double)\n")
+    g_ir_out.push("declare double @muss_rt_math_radians(double)\n")
+    g_ir_out.push("declare double @muss_rt_math_sign(double)\n")
+    g_ir_out.push("declare i8 @muss_rt_math_is_nan(double)\n")
+    g_ir_out.push("declare i8 @muss_rt_math_is_inf(double)\n")
+    g_ir_out.push("declare i64 @muss_rt_math_gcd(i64, i64)\n")
+    g_ir_out.push("declare i64 @muss_rt_math_lcm(i64, i64)\n")
+    g_ir_out.push("declare i8 @muss_rt_math_is_prime(i64)\n")
+    g_ir_out.push("declare double @llvm.fabs.f64(double)\n")
+    g_ir_out.push("declare double @llvm.pow.f64(double, double)\n\n")
+
+fn emit_llvm_ir() -> str:
+    g_str_data.clear()
+    g_str_map.clear()
+    g_ir_fns.clear()
+    g_tmp_id[0] = 1
+    g_lbl_id[0] = 1
+
+    # Emit all user functions in deterministic declaration order
+    for i in 0..len(g_fn_name):
+        fname = g_fn_name[i]
+        ret_ty = g_fn_ret[i]
+        ps = g_fn_pstart[i]
+        pc = g_fn_pcount[i]
+        g_ir_allocas.clear()
+        g_ir_body.clear()
+        g_ir_term[0] = 0
+        g_tmp_id[0] = 1
+
+        lslots: map[str, str] = {}
+        ltypes: map[str, str] = {}
+        sig_parts: list[str] = []
+        for j in 0..pc:
+            pn = g_p_name[ps + j]
+            pt = g_p_type[ps + j]
+            lt = llvm_ty(pt)
+            sig_parts.push(lt + " %p_" + pn)
+            slot = alloca_slot(pt, "lv_" + pn)
+            lslots[pn] = slot
+            ltypes[pn] = pt
+            emit_i("store " + lt + " %p_" + pn + ", ptr " + slot)
+
+        emit_block(g_fn_body[i], lslots, ltypes, false, ret_ty, "", "")
+        if g_ir_term[0] == 0:
+            if ret_ty == "void":
+                emit_i("ret void")
+            else:
+                emit_i("ret " + llvm_ty(ret_ty) + " " + llvm_zero(ret_ty))
+
+        g_ir_fns.push("define " + llvm_ty(ret_ty) + " @mf_" + fname + "(" + sig_parts.join(", ") + ") {\nentry:\n")
+        g_ir_fns.push(g_ir_allocas.join(""))
+        g_ir_fns.push(g_ir_body.join(""))
+        g_ir_fns.push("}\n\n")
+
+    # Emit @main executing top-level statements in deterministic order
+    g_ir_allocas.clear()
+    g_ir_body.clear()
+    g_ir_term[0] = 0
+    g_tmp_id[0] = 1
+    emit_i("call void @muss_rt_init(i32 %argc, ptr %argv)")
+    main_slots: map[str, str] = {}
+    main_types: map[str, str] = {}
+    for sid in g_top_stmts:
+        if g_ir_term[0] != 0:
+            break
+        emit_stmt(sid, main_slots, main_types, true, "void", "", "")
+    if g_ir_term[0] == 0:
+        emit_i("ret i32 0")
+
+    main_ir = "define i32 @main(i32 %argc, ptr %argv) {\nentry:\n" + g_ir_allocas.join("") + g_ir_body.join("") + "}\n"
+
+    # Assemble complete deterministic LLVM 19 IR module
+    g_ir_out.clear()
+    g_ir_out.push("; Generated by muss-selfhost 0.5.0 (Native LLVM 19 IR Backend)\n")
+    g_ir_out.push("target triple = \"" + target_triple() + "\"\n\n")
+    emit_rt_decls()
+
+    # Ordered interned string constants
+    for i in 0..len(g_str_data):
+        s = g_str_data[i]
+        blen = len(s) + 1
+        esc = llvm_escape_str(s)
+        g_ir_out.push("@.str." + str(i) + " = private unnamed_addr constant [" + str(blen) + " x i8] c\"" + esc + "\"\n")
+    if len(g_str_data) > 0:
+        g_ir_out.push("\n")
+
+    # Ordered global variables
+    for gname in g_gv_names:
+        gty = g_gv_ty.get_or(gname, "int")
+        if gty != "void":
+            g_ir_out.push("@gv_" + gname + " = internal global " + llvm_ty(gty) + " zeroinitializer\n")
+    if len(g_gv_names) > 0:
+        g_ir_out.push("\n")
+
+    g_ir_out.push(g_ir_fns.join(""))
+    g_ir_out.push(main_ir)
+    return g_ir_out.join("")

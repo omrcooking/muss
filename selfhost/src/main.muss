@@ -1,0 +1,307 @@
+# Muss Self-Hosted Compiler v0.5.0 — Written 100% in Muss
+# Compiles .muss directly to deterministic LLVM 19 IR -> opt -> llc -> lld -> native executable.
+use os
+use fs
+use path
+use crypto
+use term
+use time
+
+use "./lexer.muss"
+use "./parser.muss"
+use "./checker.muss"
+use "./llvm_gen.muss"
+
+meta const SELFHOST_VERSION = "0.5.0"
+
+# ============================================================
+# Global SoA compiler tables (declared at root so flat module
+# merging preserves them across lexer/parser/checker/llvm_gen)
+# ============================================================
+g_err: list[str] = [""]
+g_lex_pos: list[int] = [0]
+g_lex_line: list[int] = [1]
+g_cur: list[int] = [0]
+g_tmp_id: list[int] = [1]
+g_lbl_id: list[int] = [1]
+g_ir_term: list[int] = [0]
+
+# Active native modules
+g_modules: map[str, int] = {}
+
+# Token streams
+g_tok_kind: list[int] = []
+g_tok_text: list[str] = []
+g_tok_line: list[int] = []
+
+# AST expression pool
+g_ek: list[int] = []
+g_ei: list[int] = []
+g_es: list[str] = []
+g_ea: list[int] = []
+g_eb: list[int] = []
+g_ec: list[int] = []
+g_ety: list[str] = []
+g_eline: list[int] = []
+
+# AST statement pool
+g_sk: list[int] = []
+g_sa: list[int] = []
+g_sb: list[int] = []
+g_sc: list[int] = []
+g_sd: list[int] = []
+g_ss: list[str] = []
+g_sline: list[int] = []
+
+# Variable-length child ID pool & blocks
+g_pool: list[int] = []
+g_blk_start: list[int] = []
+g_blk_len: list[int] = []
+
+# Function table & parameter pool
+g_fn_name: list[str] = []
+g_fn_ret: list[str] = []
+g_fn_pstart: list[int] = []
+g_fn_pcount: list[int] = []
+g_fn_body: list[int] = []
+g_fn_line: list[int] = []
+g_p_name: list[str] = []
+g_p_type: list[str] = []
+
+# Meta constants & top-level statements
+g_mc_name: list[str] = []
+g_mc_expr: list[int] = []
+g_top_stmts: list[int] = []
+
+# Checker symbol tables
+g_gv_names: list[str] = []
+g_gv_ty: map[str, str] = {}
+g_mc_ty: map[str, str] = {}
+g_mc_int: map[str, int] = {}
+g_mc_str: map[str, str] = {}
+g_fn_ret_map: map[str, str] = {}
+g_fn_idx_map: map[str, int] = {}
+
+# LLVM IR emitter buffers
+g_merged_lines: list[str] = []
+g_ir_out: list[str] = []
+g_str_data: list[str] = []
+g_str_map: map[str, int] = {}
+g_ir_allocas: list[str] = []
+g_ir_body: list[str] = []
+g_ir_fns: list[str] = []
+
+fn sh_exe_suffix() -> str:
+    return ".exe" if os.is_windows() else ""
+
+fn sh_print_help():
+    print("muss-selfhost " + SELFHOST_VERSION + " — Self-Hosted Muss Compiler (written 100% in Muss)")
+    print("")
+    print("Usage:")
+    print("  muss-selfhost emit-ir <file.muss> [-o <out.ll>]")
+    print("  muss-selfhost check   <file.muss>")
+    print("  muss-selfhost build   <file.muss> [-o <out>] [--boost=0|1|2|overboost] [--rt=<libmuss_rt.a>] [--keep-ir]")
+    print("  muss-selfhost run     <file.muss> [--boost=0|1|2|overboost] [--rt=<libmuss_rt.a>]")
+    print("  muss-selfhost version")
+    print("  muss-selfhost help")
+
+fn sh_find_rt_archive(explicit: str) -> str:
+    if len(explicit) > 0:
+        if fs.is_file(explicit):
+            return explicit
+        return ""
+    env_rt = os.env("MUSS_RT_ARCHIVE")
+    if len(env_rt) > 0 and fs.is_file(env_rt):
+        return env_rt
+    tmp_dir = os.temp_dir()
+    latest = path.join(path.join(tmp_dir, "muss_rt_cache"), "libmuss_rt_latest.a")
+    if fs.is_file(latest):
+        return latest
+    return ""
+
+fn sh_compile_to_ir(input_path: str) -> str:
+    if not load_and_lex(input_path):
+        return ""
+    if not parse_program():
+        return ""
+    if not check_program():
+        return ""
+    return emit_llvm_ir()
+
+fn sh_opt_flag(boost: str) -> str:
+    if boost == "0":
+        return "default<O0>"
+    if boost == "1":
+        return "default<O1>"
+    if boost == "2":
+        return "default<O2>"
+    return "default<O3>"
+
+fn sh_llc_level(boost: str) -> str:
+    if boost == "0":
+        return "-O0"
+    if boost == "1":
+        return "-O1"
+    if boost == "2":
+        return "-O2"
+    return "-O3"
+
+fn sh_quote(s: str) -> str:
+    return "\"" + s + "\""
+
+fn sh_build_exe(input_path: str, out_path: str, boost: str, rt_arg: str, keep_ir: bool) -> bool:
+    t0 = time.now_ms()
+    ir = sh_compile_to_ir(input_path)
+    if len(g_err[0]) > 0:
+        eprint("Error: " + g_err[0])
+        return false
+
+    rt_lib = sh_find_rt_archive(rt_arg)
+    if len(rt_lib) == 0:
+        eprint("Error: libmuss_rt.a not found. Run 'muss rt-path' first or pass --rt=<path>.")
+        return false
+
+    final_exe = out_path
+    if len(final_exe) == 0:
+        final_exe = path.with_ext(input_path, sh_exe_suffix())
+    parent_dir = path.dirname(final_exe)
+    if len(parent_dir) > 0 and parent_dir != ".":
+        fs.mkdir_all(parent_dir)
+
+    ll_path = path.with_ext(final_exe, ".ll")
+    opt_ll_path = path.with_ext(final_exe, ".opt.ll")
+    obj_path = path.with_ext(final_exe, ".o")
+
+    if not fs.write_file(ll_path, ir):
+        eprint("Error: failed to write LLVM IR to " + ll_path)
+        return false
+
+    # 1) opt
+    opt_cmd = "opt " + sh_quote("-passes=" + sh_opt_flag(boost)) + " -S " + sh_quote(ll_path) + " -o " + sh_quote(opt_ll_path)
+    if os.exec(opt_cmd) != 0:
+        eprint("Error: opt failed")
+        if not keep_ir:
+            fs.remove_file(ll_path)
+        return false
+
+    # 2) llc -> native object
+    llc_cmd = "llc " + sh_llc_level(boost) + " -filetype=obj " + sh_quote(opt_ll_path) + " -o " + sh_quote(obj_path)
+    if os.exec(llc_cmd) != 0:
+        eprint("Error: llc failed")
+        if not keep_ir:
+            fs.remove_file(ll_path)
+            fs.remove_file(opt_ll_path)
+        return false
+
+    # 3) link with clang -fuse-ld=lld (matching src/llvm_rt.rs; OpenMP fallback for AppleClang)
+    libs = "-w -lm"
+    link_cmd = "clang -fuse-ld=lld -O3 " + sh_quote(obj_path) + " " + sh_quote(rt_lib) + " -fopenmp -o " + sh_quote(final_exe) + " " + libs
+    rc = os.exec(link_cmd)
+    if rc != 0:
+        link_cmd2 = "clang -O3 " + sh_quote(obj_path) + " " + sh_quote(rt_lib) + " -fopenmp -o " + sh_quote(final_exe) + " " + libs
+        rc = os.exec(link_cmd2)
+    if rc != 0:
+        link_cmd3 = "clang -O3 " + sh_quote(obj_path) + " " + sh_quote(rt_lib) + " -o " + sh_quote(final_exe) + " " + libs
+        rc = os.exec(link_cmd3)
+    if rc != 0:
+        link_cmd4 = "gcc -O3 " + sh_quote(obj_path) + " " + sh_quote(rt_lib) + " -fopenmp -o " + sh_quote(final_exe) + " " + libs
+        rc = os.exec(link_cmd4)
+
+    fs.remove_file(obj_path)
+    if not keep_ir:
+        fs.remove_file(ll_path)
+        fs.remove_file(opt_ll_path)
+
+    if rc != 0:
+        eprint("Error: linking failed")
+        return false
+
+    elapsed = time.now_ms() - t0
+    print("[muss-selfhost] Built " + final_exe + " (" + str(int(elapsed)) + " ms, " + str(len(g_fn_name)) + " fns, " + str(len(g_gv_names)) + " globals)")
+    return true
+
+fn run_selfhost() -> int:
+    args = os.args()
+    if len(args) < 2:
+        sh_print_help()
+        return 0
+
+    cmd = args[1]
+    if cmd == "help" or cmd == "--help" or cmd == "-h":
+        sh_print_help()
+        return 0
+    if cmd == "version" or cmd == "--version" or cmd == "-V":
+        print("muss-selfhost " + SELFHOST_VERSION + " (self-hosted LLVM 19 IR compiler, written 100% in Muss)")
+        return 0
+
+    input_path = ""
+    out_path = ""
+    boost = "overboost"
+    rt_arg = ""
+    keep_ir = false
+
+    i = 2
+    while i < len(args):
+        a = args[i]
+        if a == "-o" and i + 1 < len(args):
+            i += 1
+            out_path = args[i]
+        elif a.starts_with("--boost="):
+            boost = a[8:len(a)]
+        elif a == "--overboost":
+            boost = "overboost"
+        elif a.starts_with("--rt="):
+            rt_arg = a[5:len(a)]
+        elif a == "--keep-ir" or a == "--keep-ll":
+            keep_ir = true
+        elif len(input_path) == 0:
+            input_path = a
+        i += 1
+
+    if len(input_path) == 0:
+        eprint("Error: missing input .muss file")
+        return 1
+
+    if cmd == "check":
+        if not load_and_lex(input_path) or not parse_program() or not check_program():
+            eprint("Error: " + g_err[0])
+            return 1
+        print("[muss-selfhost] OK: " + input_path + " (" + str(len(g_tok_kind)) + " tokens, " + str(len(g_fn_name)) + " fns, " + str(len(g_ek)) + " exprs)")
+        return 0
+
+    if cmd == "emit-ir" or cmd == "emit-ll":
+        ir = sh_compile_to_ir(input_path)
+        if len(g_err[0]) > 0:
+            eprint("Error: " + g_err[0])
+            return 1
+        if len(out_path) > 0:
+            pdir = path.dirname(out_path)
+            if len(pdir) > 0 and pdir != ".":
+                fs.mkdir_all(pdir)
+            if not fs.write_file(out_path, ir):
+                eprint("Error: failed to write " + out_path)
+                return 1
+            return 0
+        io_txt = ir
+        if len(io_txt) > 0 and ord(io_txt[len(io_txt) - 1]) == 10:
+            io_txt = io_txt[0:len(io_txt) - 1]
+        print(io_txt)
+        return 0
+
+    if cmd == "build":
+        if not sh_build_exe(input_path, out_path, boost, rt_arg, keep_ir):
+            return 1
+        return 0
+
+    if cmd == "run":
+        tmp_exe = path.join(os.temp_dir(), "muss_sh_run" + sh_exe_suffix())
+        if not sh_build_exe(input_path, tmp_exe, boost, rt_arg, false):
+            return 1
+        rc = os.exec(sh_quote(tmp_exe))
+        fs.remove_file(tmp_exe)
+        return rc
+
+    eprint("Error: unknown command '" + cmd + "'")
+    return 1
+
+os.exit(run_selfhost())

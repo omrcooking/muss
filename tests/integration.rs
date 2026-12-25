@@ -1272,3 +1272,103 @@ fn test_macc_cli_binary() {
     assert!(!fail.status.success(), "macc.exe must exit non-zero on MACC-E006");
     assert!(String::from_utf8_lossy(&fail.stdout).contains("MACC-E006"));
 }
+
+#[test]
+fn test_selfhost_3stage_bootstrap() {
+    let (_rt_path, _) = muss::llvm_rt::ensure_runtime_archive(OptLevel::Overboost, None)
+        .expect("runtime archive must build");
+
+    let id = TEST_COUNTER.fetch_add(1, Ordering::SeqCst);
+    let tmp = std::env::temp_dir().join(format!("muss_sh_boot_{}_{}", std::process::id(), id));
+    std::fs::create_dir_all(&tmp).unwrap();
+    let suf = if cfg!(windows) { ".exe" } else { "" };
+
+    let stage1_exe = tmp.join(format!("muss_stage1{}", suf));
+    let stage2_ll = tmp.join("stage2_emit.ll");
+    let stage2_exe = tmp.join(format!("muss_stage2{}", suf));
+    let stage3_ll = tmp.join("stage3_emit.ll");
+    let hello_exe = tmp.join(format!("hello_s2{}", suf));
+    let entry = PathBuf::from("selfhost/src/main.muss");
+
+    // Stage 0 (Rust) -> Stage 1 (Muss)
+    let res = driver::build(&BuildOptions {
+        input: entry.clone(),
+        output: Some(stage1_exe.clone()),
+        opt_level: OptLevel::Overboost,
+        backend: Backend::Llvm,
+        cc: driver::default_cc(),
+        keep_c: false,
+        keep_ir: false,
+        report: false,
+        print_meta_logs: false,
+        jobs: 4,
+        shards: None,
+        lto: false,
+        dep_paths: Vec::new(),
+        macc_strict: false,
+        skip_macc: false,
+    })
+    .expect("Stage 0 -> Stage 1 build must succeed");
+    assert_eq!(res.backend, Backend::Llvm);
+
+    // Stage 1 -> Stage 2 IR & executable
+    let s1_ir = Command::new(&stage1_exe)
+        .args(["emit-ir", "selfhost/src/main.muss", "-o"])
+        .arg(&stage2_ll)
+        .output()
+        .unwrap();
+    assert!(
+        s1_ir.status.success(),
+        "Stage 1 emit-ir failed: {}",
+        String::from_utf8_lossy(&s1_ir.stderr)
+    );
+
+    let s1_b = Command::new(&stage1_exe)
+        .args(["build", "selfhost/src/main.muss", "-o"])
+        .arg(&stage2_exe)
+        .output()
+        .unwrap();
+    assert!(
+        s1_b.status.success(),
+        "Stage 1 build Stage 2 failed: {}",
+        String::from_utf8_lossy(&s1_b.stderr)
+    );
+
+    // Stage 2 -> Stage 3 IR
+    let s2_ir = Command::new(&stage2_exe)
+        .args(["emit-ir", "selfhost/src/main.muss", "-o"])
+        .arg(&stage3_ll)
+        .output()
+        .unwrap();
+    assert!(
+        s2_ir.status.success(),
+        "Stage 2 emit-ir failed: {}",
+        String::from_utf8_lossy(&s2_ir.stderr)
+    );
+
+    // Fixed-point equality check: Stage 2 IR == Stage 3 IR (byte-for-byte)
+    let ir2 = std::fs::read(&stage2_ll).unwrap();
+    let ir3 = std::fs::read(&stage3_ll).unwrap();
+    assert!(ir2.len() > 100_000, "unexpectedly small self-hosted IR: {}", ir2.len());
+    assert_eq!(ir2, ir3, "3-stage fixed point failed: stage2.ll != stage3.ll");
+
+    // Stage 2 compiles & executes examples/hello.muss
+    let s2_hb = Command::new(&stage2_exe)
+        .args(["build", "examples/hello.muss", "-o"])
+        .arg(&hello_exe)
+        .output()
+        .unwrap();
+    assert!(
+        s2_hb.status.success(),
+        "Stage 2 failed to build hello.muss: {}",
+        String::from_utf8_lossy(&s2_hb.stderr)
+    );
+    let hello_out = Command::new(&hello_exe).output().unwrap();
+    assert!(hello_out.status.success());
+    let stdout = String::from_utf8_lossy(&hello_out.stdout);
+    assert!(stdout.contains("Merhaba Muss"), "stdout={}", stdout);
+    assert!(stdout.contains("Selam, Dünya!"), "stdout={}", stdout);
+    assert!(stdout.contains("durum: iki"), "stdout={}", stdout);
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}

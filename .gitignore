@@ -3,6 +3,8 @@ installer/build/
 installer/.gus/
 updater/build/
 updater/.gus/
+selfhost/build/
+selfhost/.gus/
 release/
 *.exe
 *.o

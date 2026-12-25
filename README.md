@@ -84,12 +84,33 @@ muss-updater --check         # Check latest release on GitHub
 muss-updater --publish --repo=omrcooking/muss --tag=v0.5.0 --dist=release\v0.5.0
 ```
 
-### 6. Language, Metaprogramming & Overboost
+### 6. Self-Hosted Compiler (`selfhost/` — 3-Stage Fixed-Point Bootstrap)
+A complete **self-hosted Muss compiler written 100% in Muss** lives under [`selfhost/`](selfhost/src/main.muss) (`lexer.muss`, `parser.muss`, `checker.muss`, `llvm_gen.muss`, `main.muss`), emitting **deterministic pure LLVM 19 IR** → `opt` → `llc` → `clang -fuse-ld=lld` with flat Structure-of-Arrays (SoA) AST pools and `MACC: CLEAN [100/100]` (107 functions, 1,217 checks, 0 errors, 0 warnings):
+
+```powershell
+# Build Stage 1 with gus + Stage 0 (Rust)
+cd selfhost
+..\target\release\gus.exe build --overboost --report
+cd ..
+
+# Stage 1 -> Stage 2 -> Stage 3 fixed-point bootstrap
+.\selfhost\build\overboost\muss-selfhost.exe emit-ir selfhost\src\main.muss -o stage2.ll
+.\selfhost\build\overboost\muss-selfhost.exe build selfhost\src\main.muss -o muss-stage2.exe
+.\muss-stage2.exe emit-ir selfhost\src\main.muss -o stage3.ll
+
+# Verify bit-for-bit fixed point (stage2.ll == stage3.ll)
+Get-FileHash stage2.ll, stage3.ll -Algorithm SHA256
+# Both output: 1,393,179 bytes | SHA256=D154EE4A5847E4498A1B30AED27C071F469009848B7EA1EC26F89E95E25ECB82
+```
+
+Supported subcommands: `emit-ir`, `check`, `build`, `run`, `version`, `help` (`-o`, `--boost=0|1|2|overboost`, `--rt=<libmuss_rt.a>`, `--keep-ir`).
+
+### 7. Language, Metaprogramming & Overboost
 - **Pythonic syntax**: indentation-based blocks, f-strings (`f"Hello {name}"`), `match`/`case`, `enum`, `struct`, `type` aliases, tuples & unpacking, `T?`/`none`/`??`, `set[T]`, `in`/`not in`, list comprehensions, lambdas & first-class functions, `.map`/`.filter`, `try`/`except`/`finally`/`raise`, `defer`, default parameters, multi-file `use`.
 - **Compile-time metaprogramming**: `meta fn`, `meta const`, `meta:`, `meta when`, `@derive(Show, Eq, Clone)`, `@fields`, `@field_count`, `@type_of`, `@sizeof`, `@cpu_cores`, `@assert`, `@log`, `@include_str`, `@env`, `@target`, `@overboost_enabled`.
 - **Overboost (`--overboost` / `-O!`, `--turbo` / `-O!!`)**: `overboost:` blocks, `@overboost(simd|parallel)`, `@pure`, `@hot`, `@inline`, `@align(64)`, `@packed`, `@memo` (1- and 2-arg), `@parallel` / `@parallel(dynamic)` OpenMP reductions, `@likely`/`@unlikely` (`@llvm.expect.i1`), `@assume` (`@llvm.assume`), `@prefetch` (`@llvm.prefetch.p0`), constant folding & propagation, strength reduction, LICM, unrolling, TCO, and a 1 MB thread-local bump arena.
 
-### 7. Cross-Platform Standard Library (Windows / macOS / Linux)
+### 8. Cross-Platform Standard Library (Windows / macOS / Linux)
 - **Native modules**: `os`, `fs`, `path`, `crypto` (`sha256`, `crc32`, `fnv1a`, `uuid4`, `random_hex`), `encoding` (`base64`, `hex`, `url`), `term` (ANSI + Windows VT100), `csv`, `json`, `time`, `math`, `str`, `io`, `sys`, `rand`, `boost`.
 - **Embedded pure-Muss modules (`stdlib/*.muss`)**: `stats`, `algo`, `collections`, `testing`, `cli`, `log` — embedded directly in the compiler so `use <module>` works from any directory.
 

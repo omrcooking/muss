@@ -2357,6 +2357,9 @@ impl<'a> LlvmCodegen<'a> {
                         return p;
                     }
                 }
+                if let Some((p, _)) = self.lookup_var_ptr(ctx, name) {
+                    return p;
+                }
                 let ty = self.expr_type(expr);
                 self.get_or_create_var_ptr(ctx, name, &ty)
             }
