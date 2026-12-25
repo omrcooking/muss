@@ -1,0 +1,12 @@
+target/
+installer/build/
+installer/.gus/
+updater/build/
+updater/.gus/
+release/
+*.exe
+*.o
+*.ll
+*.bc
+*.c
+__pycache__/

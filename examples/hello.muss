@@ -1,0 +1,31 @@
+# Muss — Merhaba Dünya ve Temel Pythonic Syntax
+name = "Muss"
+version = 1
+pi_approx = 22 / 7
+
+print(f"Merhaba {name} v{version}! pi ~ {pi_approx}")
+
+fn greet(who: str) -> str:
+    return f"Selam, {who}!"
+
+print(greet("Dünya"))
+
+nums = [10, 20, 30, 40, 50]
+print(f"uzunluk={len(nums)}, ilk={nums[0]}, son={nums[-1]}")
+print(f"7 // 2 = {7 // 2}, 2 ** 10 = {2 ** 10}")
+
+for i in 1..=5:
+    label = "çift" if i % 2 == 0 else "tek"
+    print(f"  {i} -> {label}")
+
+scores = {"ali": 95, "ayse": 100, "mehmet": 88}
+print(f"ayse puanı: {scores['ayse']}, ali var mı? {scores.has('ali')}")
+
+code = 2
+match code:
+    case 1:
+        print("durum: bir")
+    case 2:
+        print("durum: iki (eşleşti!)")
+    case _:
+        print("durum: diğer")

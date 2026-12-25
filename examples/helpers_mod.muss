@@ -1,0 +1,10 @@
+# Yardımcı kullanıcı modülü (multi-file import testi)
+fn add_tax(amount: float, rate: float = 0.20) -> float:
+    return amount * (1.0 + rate)
+
+fn clamp_int(v: int, lo: int = 0, hi: int = 100) -> int:
+    if v < lo:
+        return lo
+    if v > hi:
+        return hi
+    return v

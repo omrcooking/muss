@@ -1,0 +1,46 @@
+# Muss Meta-Programming Vitrini
+meta fn factorial(n: int) -> int:
+    if n <= 1:
+        return 1
+    return n * factorial(n - 1)
+
+meta fn make_squares(n: int) -> list[int]:
+    out = []
+    for i in 0..n:
+        out.push(i * i)
+    return out
+
+meta const FACT_10 = factorial(10)
+meta const SQUARES = make_squares(6)
+
+meta:
+    @assert(FACT_10 == 3628800, "10! derleme zamanında yanlış hesaplandı!")
+    @log(f"Derleme zamanı kontrol geçti: 10! = {FACT_10}")
+
+@derive(Show, Eq, Clone)
+struct Point:
+    x: float
+    y: float
+
+@memo
+fn fib(n: int) -> int:
+    if n <= 1:
+        return n
+    return fib(n - 1) + fib(n - 2)
+
+print(f"FACT_10 (compile-time baked) = {FACT_10}")
+print(f"SQUARES[4] = {SQUARES[4]}, len = {len(SQUARES)}")
+print(f"Point alanları = {@fields(Point).join(', ')}, sayı = {@field_count(Point)}")
+print(f"Target = {@target()}, @sizeof(int) = {@sizeof(int)}")
+
+p1 = Point(x: 3.0, y: 4.0)
+p2 = p1.clone()
+print(f"p1 = {p1}, p1 == p2 -> {p1 == p2}")
+print(f"@type_of(p1) = {@type_of(p1)}, @type_of(FACT_10) = {@type_of(FACT_10)}")
+
+meta when @overboost_enabled():
+    print("Mod: OVERBOOST AKTIF!")
+else:
+    print("Mod: Normal")
+
+print(f"fib(45) (@memo) = {fib(45)}")

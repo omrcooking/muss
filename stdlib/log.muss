@@ -1,0 +1,22 @@
+use term
+use time
+
+fn log_info(msg: str):
+    ts = time.iso_utc()
+    tag = term.cyan("[INFO]")
+    print(f"{ts} {tag} {msg}")
+
+fn log_ok(msg: str):
+    ts = time.iso_utc()
+    tag = term.green("[OK]")
+    print(f"{ts} {tag} {msg}")
+
+fn log_warn(msg: str):
+    ts = time.iso_utc()
+    tag = term.yellow("[WARN]")
+    print(f"{ts} {tag} {msg}")
+
+fn log_error(msg: str):
+    ts = time.iso_utc()
+    tag = term.red("[ERR]")
+    eprint(f"{ts} {tag} {msg}")

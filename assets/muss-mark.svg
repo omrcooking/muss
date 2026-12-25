@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="Muss Mark">
+  <!-- Architectural M monogram (Signal Vermilion) -->
+  <polygon
+    points="56,120 108,68 172,68 256,192 340,68 404,68 456,120 456,444 378,444 378,208 256,314 134,208 134,444 56,444"
+    fill="#E8452C"
+  />
+  <!-- Overboost chevron (Forge Amber) -->
+  <polygon
+    points="178,444 256,356 334,444 290,444 256,404 222,444"
+    fill="#F5A623"
+  />
+</svg>

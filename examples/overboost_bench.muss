@@ -1,0 +1,51 @@
+use math
+use boost
+use time
+
+@inline
+fn mix(x: int, y: int) -> int:
+    return (x * 31 + y * 17) ^ (x >> 2)
+
+@overboost
+fn count_primes(limit: int) -> int:
+    count = 0
+    for n in 2..limit:
+        is_p = true
+        d = 2
+        while d * d <= n:
+            if n % d == 0:
+                is_p = false
+                break
+            d += 1
+        if is_p:
+            count += 1
+    return count
+
+@overboost
+fn heavy_compute(rounds: int) -> int:
+    acc = 0
+    for r in 0..rounds:
+        @unroll(8)
+        for k in 0..8:
+            acc += mix(r, k) + (k ** 2)
+    return acc
+
+t0 = time.now_ms()
+primes = count_primes(60000)
+mixed = heavy_compute(250000)
+
+a = boost.fill_float(10000, 1.5)
+b = boost.fill_float(10000, 2.0)
+dot_val = boost.dot(a, b)
+
+par_sum = 0
+@parallel
+for i in 1..=100000:
+    par_sum += i
+
+elapsed = time.now_ms() - t0
+print(f"primes={primes}")
+print(f"mixed={mixed}")
+print(f"dot={dot_val}")
+print(f"par_sum={par_sum}")
+eprint(f"elapsed_ms={elapsed}")

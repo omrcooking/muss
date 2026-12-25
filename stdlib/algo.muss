@@ -1,0 +1,48 @@
+fn binary_search(xs: list[int], target: int) -> int?:
+    lo = 0
+    hi = len(xs) - 1
+    while lo <= hi:
+        mid = lo + (hi - lo) // 2
+        v = xs[mid]
+        if v == target:
+            return mid
+        elif v < target:
+            lo = mid + 1
+        else:
+            hi = mid - 1
+    return none
+
+fn lower_bound(xs: list[int], target: int) -> int:
+    lo = 0
+    hi = len(xs)
+    while lo < hi:
+        mid = lo + (hi - lo) // 2
+        if xs[mid] < target:
+            lo = mid + 1
+        else:
+            hi = mid
+    return lo
+
+fn is_sorted_int(xs: list[int]) -> bool:
+    n = len(xs)
+    for i in 1..n:
+        if xs[i] < xs[i - 1]:
+            return false
+    return true
+
+fn unique_ints(xs: list[int]) -> list[int]:
+    seen: set[int] = set()
+    out: list[int] = []
+    for x in xs:
+        if x not in seen:
+            seen.add(x)
+            out.push(x)
+    return out
+
+fn prefix_sums(xs: list[int]) -> list[int]:
+    out: list[int] = []
+    acc = 0
+    for x in xs:
+        acc += x
+        out.push(acc)
+    return out

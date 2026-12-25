@@ -1,0 +1,36 @@
+use math
+use str
+use fs
+use time
+use sys
+use rand
+use boost
+
+# math
+print(f"PI={math.PI}, sqrt(144)={math.sqrt(144.0)}, gcd(48,18)={math.gcd(48, 18)}, is_prime(97)={math.is_prime(97)}")
+
+# str
+msg = "  Merhaba Muss Dili  "
+cleaned = msg.trim().upper()
+parts = "elma,armut,muz".split(",")
+print(f"cleaned='{cleaned}', split_len={len(parts)}, joined='{str.join(' | ', parts)}'")
+
+# fs
+tmp = "muss_stdlib_test.tmp"
+fs.write_file(tmp, "Muss dosya testi OK!")
+if fs.exists(tmp):
+    content = fs.read_file(tmp)
+    print(f"fs okudu: {content}")
+    fs.remove_file(tmp)
+
+# rand (deterministic seed)
+rand.seed(42)
+print(f"rand int_range(1,100)={rand.int_range(1, 100)}, float01={rand.float01()}")
+
+# sys & time
+print(f"os={sys.os_name()}, cpus={sys.cpu_count()}, epoch={time.epoch_sec()}")
+
+# boost
+v1 = [1.0, 2.0, 3.0, 4.0]
+v2 = [10.0, 20.0, 30.0, 40.0]
+print(f"boost.dot={boost.dot(v1, v2)}, sum_int={boost.sum_int(boost.range_list(1, 11))}")

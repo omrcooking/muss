@@ -1,0 +1,104 @@
+# Muss v0.4.0 — Cross-Platform Stdlib (Windows / macOS / Linux)
+use os
+use fs
+use path
+use crypto
+use encoding
+use term
+use time
+use csv
+use stats
+use algo
+use collections
+use testing
+use cli
+use log
+
+term.enable_ansi()
+log_info(f"Platform: {os.name()}/{os.arch()} (unix={os.is_unix()}, pid={os.pid()})")
+
+# os & path
+os.set_env("MUSS_STDLIB_FLAG", "ok-42")
+assert_eq_str(os.env_or("MUSS_STDLIB_FLAG", "no"), "ok-42", "os.env")
+norm = path.to_posix(path.normalize("a//b/c/file.txt"))
+assert_eq_str(norm, "a/b/c/file.txt", "path.normalize")
+assert_eq_str(path.with_ext("demo.muss", "exe"), "demo.exe", "path.with_ext")
+
+# fs (mkdir_all, write_lines, read_lines, is_file, is_dir, rename, rmdir)
+tdir = path.join(os.temp_dir(), f"muss_xplat_{os.pid()}")
+fs.mkdir_all(tdir)
+assert_true(fs.is_dir(tdir), "fs.is_dir")
+f1 = path.join(tdir, "a.txt")
+f2 = path.join(tdir, "b.txt")
+fs.write_lines(f1, ["satir1", "satir2", "satir3"])
+assert_true(fs.is_file(f1), "fs.is_file")
+lines = fs.read_lines(f1)
+assert_eq_int(len(lines), 3, "fs.read_lines")
+fs.rename(f1, f2)
+assert_true(fs.exists(f2), "fs.rename")
+fs.remove_file(f2)
+fs.rmdir(tdir)
+
+# crypto (FIPS SHA-256, IEEE CRC-32, FNV-1a, UUID v4)
+h = crypto.sha256("hello")
+assert_eq_str(h, "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824", "sha256")
+assert_eq_int(crypto.crc32("123456789"), 3421780262, "crc32")
+uid = crypto.uuid4()
+assert_eq_int(len(uid), 36, "uuid4")
+
+# encoding (Base64, Hex, URL)
+b64 = encoding.base64_encode("Muss Stdlib!")
+assert_eq_str(encoding.base64_decode(b64), "Muss Stdlib!", "base64")
+hx = encoding.hex_encode("abc")
+assert_eq_str(hx, "616263", "hex_encode")
+assert_eq_str(encoding.hex_decode(hx), "abc", "hex_decode")
+ue = encoding.url_encode("hello world&x=1")
+assert_eq_str(encoding.url_decode(ue), "hello world&x=1", "url")
+
+# csv
+row = csv.parse_line('ali,"istanbul, tr",42')
+assert_eq_int(len(row), 3, "csv.parse")
+assert_eq_str(row[1], "istanbul, tr", "csv.quote")
+assert_eq_str(csv.stringify_line(row), 'ali,"istanbul, tr",42', "csv.stringify")
+
+# term
+colored = term.bold(term.green("READY"))
+assert_eq_str(term.strip_ansi(colored), "READY", "term.strip_ansi")
+
+# time
+t_iso = time.iso_utc()
+assert_eq_int(len(t_iso), 20, "time.iso_utc")
+print(f"sha256={h.slice(0, 16)}... crc32={crypto.crc32('123456789')} b64={b64}")
+
+# pure-Muss stdlib: stats, algo, collections
+data = [10.0, 20.0, 30.0, 40.0, 50.0]
+assert_near(stats_mean(data), 30.0, 0.001, "stats_mean")
+assert_near(stats_median(data), 30.0, 0.001, "stats_median")
+lo, hi = stats_min_max(data)
+assert_near(lo, 10.0, 0.001, "stats_lo")
+assert_near(hi, 50.0, 0.001, "stats_hi")
+
+sorted_xs = [2, 5, 8, 12, 16, 23]
+idx = binary_search(sorted_xs, 12)
+assert_eq_int(idx ?? -1, 3, "binary_search")
+assert_true(is_sorted_int(sorted_xs), "is_sorted")
+assert_eq_int(len(unique_ints([1, 2, 2, 3, 3, 3])), 3, "unique_ints")
+
+stk = new_int_stack()
+stk.push_val(10)
+stk.push_val(20)
+assert_eq_int(stk.pop_val(), 20, "stack.pop")
+
+q = new_int_queue()
+q.enqueue(7)
+q.enqueue(8)
+assert_eq_int(q.dequeue(), 7, "queue.dequeue")
+
+cnt = new_counter()
+cnt.inc("a")
+cnt.inc("a")
+cnt.inc("b")
+assert_eq_int(cnt.count("a"), 2, "counter.count")
+assert_eq_int(cnt.total(), 3, "counter.total")
+
+log_ok(f"All cross-platform stdlib checks passed! dur={time.format_duration(12.34)}")

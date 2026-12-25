@@ -1,0 +1,23 @@
+[package]
+name = "muss"
+version = "0.5.0"
+edition = "2021"
+description = "Muss: A Pythonic, metaprogramming-first compiled programming language with native LLVM IR backend and Overboost optimization"
+
+[lib]
+name = "muss"
+path = "src/lib.rs"
+
+[[bin]]
+name = "muss"
+path = "src/main.rs"
+
+[[bin]]
+name = "gus"
+path = "src/bin/gus.rs"
+
+[[bin]]
+name = "macc"
+path = "src/bin/macc.rs"
+
+[dependencies]

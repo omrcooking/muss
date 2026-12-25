@@ -1,0 +1,93 @@
+# Muss v0.3.0 — Temel Programlama Dili Özellikleri Vitrini
+use "./helpers_mod.muss"
+use math
+use json
+use path
+use fs
+
+# 1. Enum & Type Alias
+type Score = int
+
+enum Color:
+    Red
+    Green
+    Blue
+
+c = Color.Green
+match c:
+    case Color.Red:
+        print("renk=kırmızı")
+    case Color.Green:
+        print("renk=yeşil")
+    case Color.Blue:
+        print("renk=mavi")
+
+# 2. Tuple & Multi-assignment & Unpacking
+fn divmod_pair(a: int, b: int) -> (int, int):
+    return (a // b, a % b)
+
+q, r = divmod_pair(17, 5)
+x = 10
+y = 20
+x, y = y, x
+print(f"divmod=(q={q}, r={r}), swap=(x={x}, y={y})")
+
+# 3. Optional (T?) & Null Coalescing (??)
+fn find_positive(n: int) -> int?:
+    if n > 0:
+        return n * 10
+    return none
+
+p_some = find_positive(3)
+p_none = find_positive(-2)
+print(f"opt_some={p_some ?? -1}, opt_none={p_none ?? -1}, is_none={p_none == none}")
+
+# 4. Set & List Comprehension & Membership (in / not in)
+s = {1, 2, 2, 3, 4}
+s.add(5)
+print(f"set_len={len(s)}, has_3={3 in s}, not_9={9 not in s}")
+
+evens_sq = [i * i for i in 0..10 if i % 2 == 0]
+print(f"comp_len={len(evens_sq)}, sum={sum(evens_sq)}, json={json.stringify_list_int(evens_sq)}")
+
+# 5. Lambda & First-class functions & map/filter
+double = |n: int| n * 2
+nums = [1, 2, 3, 4, 5, 6]
+mapped = nums.map(double).filter(|v: int| v > 6)
+print(f"map_filter={json.stringify_list_int(mapped)}")
+
+# 6. Enumerate & Map key-value iteration
+scores = {"ali": 90, "ayse": 100}
+for k, v in scores:
+    print(f"  score {k}={v}")
+for i, val in enumerate([10, 20]):
+    print(f"  enum {i}->{val}")
+
+# 7. Try / Except / Finally / Raise
+try:
+    raise "beklenen_hata"
+except err:
+    print(f"yakalandı={err}")
+finally:
+    print("finally=OK")
+
+# 8. Defer (LIFO)
+fn demo_defer():
+    defer print("defer_1")
+    defer print("defer_2")
+    print("defer_body")
+
+demo_defer()
+
+# 9. Multi-file module & Default params
+print(f"tax_default={add_tax(100.0)}, tax_custom={add_tax(100.0, 0.10)}, clamp={clamp_int(150)}")
+
+# 10. Multiline string, Builtins (chr/ord/hex/bin/sorted/any/all), JSON & Path
+multi = """satir1
+satir2"""
+print(f"multi_len={len(multi)}, chr={chr(65)}, ord={ord('A')}, hex={hex(255)}, bin={bin(10)}")
+print(f"any={any([false, true])}, all={all([true, true])}")
+cfg = json.parse_map('{"lang": "muss", "ver": "3"}')
+print(f"json_lang={cfg['lang']}, valid={json.is_valid('{\"a\":1}')}")
+print(f"path_stem={path.stem('a/b/demo.muss')}, path_ext={path.ext('a/b/demo.muss')}")
+print(f"deg={math.degrees(math.PI)}, hypot={math.hypot(3.0, 4.0)}")

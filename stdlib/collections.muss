@@ -1,0 +1,65 @@
+struct IntStack:
+    items: list[int]
+
+    fn push_val(mut self, v: int):
+        self.items.push(v)
+
+    fn pop_val(mut self) -> int:
+        return self.items.pop()
+
+    fn peek(self) -> int:
+        return self.items[-1]
+
+    fn size(self) -> int:
+        return len(self.items)
+
+    fn is_empty(self) -> bool:
+        return len(self.items) == 0
+
+fn new_int_stack() -> IntStack:
+    empty: list[int] = []
+    return IntStack(items: empty)
+
+struct IntQueue:
+    items: list[int]
+    head: int
+
+    fn enqueue(mut self, v: int):
+        self.items.push(v)
+
+    fn dequeue(mut self) -> int:
+        v = self.items[self.head]
+        self.head += 1
+        if self.head >= len(self.items):
+            self.items.clear()
+            self.head = 0
+        return v
+
+    fn size(self) -> int:
+        return len(self.items) - self.head
+
+    fn is_empty(self) -> bool:
+        return self.size() == 0
+
+fn new_int_queue() -> IntQueue:
+    empty: list[int] = []
+    return IntQueue(items: empty, head: 0)
+
+struct StrCounter:
+    data: map[str, int]
+    total_hits: int
+
+    fn inc(mut self, key: str):
+        cur = self.data.get_or(key, 0)
+        self.data[key] = cur + 1
+        self.total_hits += 1
+
+    fn count(self, key: str) -> int:
+        return self.data.get_or(key, 0)
+
+    fn total(self) -> int:
+        return self.total_hits
+
+fn new_counter() -> StrCounter:
+    empty: map[str, int] = {}
+    return StrCounter(data: empty, total_hits: 0)

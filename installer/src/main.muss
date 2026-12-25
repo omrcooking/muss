@@ -1,0 +1,497 @@
+use os
+use fs
+use path
+use crypto
+use term
+use time
+use cli
+use log
+
+meta const INSTALLER_VERSION = "0.5.0"
+meta const VSIX_NAME = "muss-lang-0.5.0.vsix"
+
+fn exe_suffix() -> str:
+    if os.is_windows():
+        return ".exe"
+    return ""
+
+fn default_prefix() -> str:
+    home = os.home_dir()
+    if len(home) == 0:
+        return ".muss"
+    return path.join(home, ".muss")
+
+fn find_source_bin(source_dir: str, name: str) -> str:
+    bin_name = name + exe_suffix()
+    c1 = path.join(path.join(path.join(source_dir, "target"), "release"), bin_name)
+    if fs.is_file(c1):
+        return c1
+    c2 = path.join(path.join(path.join(path.join(source_dir, "updater"), "build"), "overboost"), bin_name)
+    if fs.is_file(c2):
+        return c2
+    c3 = path.join(path.join(path.join(path.join(source_dir, "installer"), "build"), "overboost"), bin_name)
+    if fs.is_file(c3):
+        return c3
+    c4 = path.join(path.join(source_dir, "bin"), bin_name)
+    if fs.is_file(c4):
+        return c4
+    c5 = path.join(source_dir, bin_name)
+    if fs.is_file(c5):
+        return c5
+    return ""
+
+fn search_upwards(start_dir: str) -> str:
+    cur = start_dir
+    for _ in 0..6:
+        if len(cur) == 0:
+            break
+        if len(find_source_bin(cur, "muss")) > 0:
+            return cur
+        next_cur = path.dirname(cur)
+        if next_cur == cur:
+            break
+        cur = next_cur
+    return ""
+
+fn detect_source_dir() -> str:
+    explicit = cli_get_option("--source=", "")
+    if len(explicit) > 0:
+        return explicit
+    cwd = os.cwd()
+    found_cwd = search_upwards(cwd)
+    if len(found_cwd) > 0:
+        return found_cwd
+    argv = os.args()
+    if len(argv) > 0:
+        exe_dir = path.dirname(argv[0])
+        if len(exe_dir) > 0:
+            found_exe = search_upwards(exe_dir)
+            if len(found_exe) > 0:
+                return found_exe
+    return cwd
+
+fn check_tool(tool: str) -> bool:
+    cmd = f"{tool} --version >NUL 2>&1" if os.is_windows() else f"{tool} --version >/dev/null 2>&1"
+    return os.exec(cmd) == 0
+
+fn print_doctor():
+    log_info("LLVM toolchain kontrolu:")
+    tools = ["opt", "llc", "ld.lld", "clang"]
+    for t in tools:
+        ok = check_tool(t)
+        if ok:
+            print(f"  {term.green('[OK]')}      {t}")
+        else:
+            print(f"  {term.yellow('[EKSIK]')}   {t}")
+
+fn print_banner():
+    term.enable_ansi()
+    title = term.bold(term.cyan(f"Muss Installer v{INSTALLER_VERSION}"))
+    print(f"{title}  ({os.name()}/{os.arch()})")
+
+fn ask_text(prompt: str, default_val: str) -> str:
+    ans = input(prompt).trim()
+    if len(ans) == 0:
+        return default_val
+    return ans
+
+fn ask_yes_no(prompt: str, default_yes: bool) -> bool:
+    ans = input(prompt).trim().lower()
+    if len(ans) == 0:
+        return default_yes
+    if ans == "e" or ans == "evet" or ans == "y" or ans == "yes" or ans == "1":
+        return true
+    if ans == "h" or ans == "hayir" or ans == "n" or ans == "no" or ans == "0":
+        return false
+    return default_yes
+
+fn print_help():
+    print_banner()
+    print("")
+    print("Kullanim:")
+    print("  muss-installer [secenekler]")
+    print("")
+    print("Not: '-y' verilmezse etkilesimli Turkce kurulum sihirbazi acilir.")
+    print("")
+    print("Secenekler:")
+    print("  --help, -h         Bu yardim mesajini gosterir")
+    print("  -y, --yes          Soru sormadan varsayilan/verilen ayarlarla devam eder")
+    print("  --minimal          Sadece muss ve gus kurar (stdlib/vscode atlanir)")
+    print("  --prefix=<dizin>   Kurulum dizini (varsayilan: ~/.muss)")
+    print("  --source=<dizin>   muss/gus/stdlib kaynak dizini (otomatik algilanir)")
+    print("  --no-path          Kullanici PATH / MUSS_STDLIB_PATH ayarini degistirme")
+    print("  --with-vscode      VS Code eklentisini (muss-lang-0.5.0.vsix) kur")
+    print("  --dry-run          Diske yazmadan planlanan adimlari gosterir")
+    print("  --verify           Kurulu dosyalarin SHA-256 manifestini dogrular")
+    print("  --status           Kurulum durumunu ve LLVM araclarini gosterir")
+    print("  --uninstall        Kurulu Muss dosyalarini temizler")
+
+fn file_sha256(p: str) -> str:
+    data = fs.read_file(p)
+    return crypto.sha256(data)
+
+fn stdlib_files() -> list[str]:
+    return [
+        "stats.muss",
+        "algo.muss",
+        "collections.muss",
+        "testing.muss",
+        "cli.muss",
+        "log.muss"
+    ]
+
+fn make_manifest_entry(rel: str, dst: str) -> str:
+    h = file_sha256(dst)
+    sz = fs.file_size(dst)
+    return f"file|{rel}|{h}|{sz}"
+
+fn configure_path(prefix: str, bin_dir: str, stdlib_dir: str, dry_run: bool):
+    if dry_run:
+        log_info(f"[dry-run] PATH guncellenecek: {bin_dir}")
+        log_info(f"[dry-run] MUSS_STDLIB_PATH ayarlanacak: {stdlib_dir}")
+        return
+    if os.is_windows():
+        ps_cmd = "powershell -NoProfile -Command \"$bin = '" + bin_dir + "'; $std = '" + stdlib_dir + "'; $p = [Environment]::GetEnvironmentVariable('Path', 'User'); if (-not $p) { $p = '' }; $parts = $p -split ';' | Where-Object { $_ -ne '' }; if ($parts -notcontains $bin) { $newp = (($parts + $bin) -join ';'); [Environment]::SetEnvironmentVariable('Path', $newp, 'User') }; [Environment]::SetEnvironmentVariable('MUSS_STDLIB_PATH', $std, 'User')\""
+        rc = os.exec(ps_cmd)
+        if rc == 0:
+            log_ok("Kullanici PATH ve MUSS_STDLIB_PATH guncellendi (yeni terminalde aktif olur).")
+        else:
+            log_warn(f"PATH otomatik guncellenemedi (rc={rc}). Elle ekleyin: {bin_dir}")
+    else:
+        rc_name = ".zshrc" if os.is_macos() else ".bashrc"
+        rc_path = path.join(os.home_dir(), rc_name)
+        marker = f"# Added by Muss Installer ({prefix})"
+        existing = fs.read_file(rc_path) if fs.is_file(rc_path) else ""
+        if existing.contains(bin_dir):
+            log_info(f"PATH zaten {rc_path} icinde tanimli.")
+            return
+        snippet = f"\n{marker}\nexport PATH=\"{bin_dir}:$PATH\"\nexport MUSS_STDLIB_PATH=\"{stdlib_dir}\"\n"
+        if fs.append_file(rc_path, snippet):
+            log_ok(f"PATH ve MUSS_STDLIB_PATH eklendi: {rc_path}")
+        else:
+            log_warn(f"{rc_path} guncellenemedi. Elle ekleyin: {bin_dir}")
+
+fn cmd_verify(prefix: str):
+    print_banner()
+    manifest_path = path.join(prefix, "manifest.txt")
+    if not fs.is_file(manifest_path):
+        log_error(f"Manifest bulunamadi: {manifest_path}")
+        os.exit(1)
+    lines = fs.read_lines(manifest_path)
+    checked = 0
+    failed = 0
+    for line in lines:
+        if not line.starts_with("file|"):
+            continue
+        parts = line.split("|")
+        if len(parts) < 4:
+            continue
+        rel = parts[1]
+        expected_hash = parts[2]
+        full = path.join(prefix, rel)
+        if not fs.is_file(full):
+            log_error(f"EKSIK: {rel}")
+            failed += 1
+            continue
+        actual_hash = file_sha256(full)
+        checked += 1
+        if actual_hash != expected_hash:
+            log_error(f"HASH UYUSMAZLIGI: {rel}")
+            failed += 1
+        else:
+            print(f"  {term.green('[OK]')} {rel} ({actual_hash.slice(0, 12)}...)")
+    if failed > 0 or checked == 0:
+        log_error(f"Dogrulama basarisiz: {checked} kontrol edildi, {failed} hata.")
+        os.exit(1)
+    log_ok(f"Dogrulama basarili: {checked} dosyanin SHA-256 ozeti eslesti.")
+
+fn cmd_status(prefix: str):
+    print_banner()
+    log_info(f"Prefix: {prefix}")
+    manifest_path = path.join(prefix, "manifest.txt")
+    if not fs.is_file(manifest_path):
+        log_warn("Muss bu prefix altinda kurulu gorunmuyor.")
+        print_doctor()
+        return
+    lines = fs.read_lines(manifest_path)
+    for line in lines:
+        if line.starts_with("version=") or line.starts_with("installed_at=") or line.starts_with("platform="):
+            print(f"  {line}")
+    suf = exe_suffix()
+    muss_bin = path.join(path.join(prefix, "bin"), "muss" + suf)
+    gus_bin = path.join(path.join(prefix, "bin"), "gus" + suf)
+    upd_bin = path.join(path.join(prefix, "bin"), "muss-updater" + suf)
+    macc_bin = path.join(path.join(prefix, "bin"), "macc" + suf)
+    if fs.is_file(muss_bin):
+        print(f"  muss binary        : {fs.file_size(muss_bin)} bytes")
+    if fs.is_file(gus_bin):
+        print(f"  gus binary         : {fs.file_size(gus_bin)} bytes")
+    if fs.is_file(macc_bin):
+        print(f"  macc binary        : {fs.file_size(macc_bin)} bytes")
+    if fs.is_file(upd_bin):
+        print(f"  muss-updater binary: {fs.file_size(upd_bin)} bytes")
+    print_doctor()
+
+fn cmd_uninstall(prefix: str, dry_run: bool, skip_prompts: bool):
+    print_banner()
+    if not dry_run and not skip_prompts:
+        ok = ask_yes_no(f"'{prefix}' altindaki Muss kurulumu kaldirilsin mi? [e/H]: ", false)
+        if not ok:
+            log_info("Kaldirma islemi iptal edildi.")
+            return
+    log_info(f"Kaldiriliyor: {prefix}")
+    suf = exe_suffix()
+    bin_dir = path.join(prefix, "bin")
+    stdlib_dir = path.join(prefix, "stdlib")
+    vscode_dir = path.join(prefix, "vscode")
+    targets: list[str] = [
+        path.join(bin_dir, "muss" + suf),
+        path.join(bin_dir, "gus" + suf),
+        path.join(bin_dir, "macc" + suf),
+        path.join(bin_dir, "muss-updater" + suf),
+        path.join(vscode_dir, VSIX_NAME),
+        path.join(prefix, "manifest.txt"),
+        path.join(prefix, "update_check.cache")
+    ]
+    for sf in stdlib_files():
+        targets.push(path.join(stdlib_dir, sf))
+    removed = 0
+    for t in targets:
+        if fs.is_file(t):
+            if dry_run:
+                log_info(f"[dry-run] silinecek: {t}")
+            else:
+                if fs.remove_file(t):
+                    removed += 1
+    if not dry_run:
+        if fs.is_dir(bin_dir):
+            fs.rmdir(bin_dir)
+        if fs.is_dir(stdlib_dir):
+            fs.rmdir(stdlib_dir)
+        if fs.is_dir(vscode_dir):
+            fs.rmdir(vscode_dir)
+        if fs.is_dir(prefix):
+            fs.rmdir(prefix)
+        log_ok(f"Kaldirma tamamlandi ({removed} dosya silindi).")
+    else:
+        log_info("[dry-run] Kaldirma simulasyonu tamamlandi.")
+
+fn cmd_install(prefix: str, source_dir: str, no_path: bool, with_vscode: bool, dry_run: bool, install_stdlib: bool, copy_vsix: bool):
+    print_banner()
+    log_info(f"Kaynak : {source_dir}")
+    log_info(f"Hedef  : {prefix}")
+
+    src_muss = find_source_bin(source_dir, "muss")
+    src_gus = find_source_bin(source_dir, "gus")
+    src_macc = find_source_bin(source_dir, "macc")
+    src_upd = find_source_bin(source_dir, "muss-updater")
+    if len(src_muss) == 0:
+        log_error(f"muss binary bulunamadi! Kaynak: {source_dir}")
+        os.exit(1)
+    if len(src_gus) == 0:
+        log_error(f"gus binary bulunamadi! Kaynak: {source_dir}")
+        os.exit(1)
+
+    suf = exe_suffix()
+    bin_dir = path.join(prefix, "bin")
+    stdlib_dir = path.join(prefix, "stdlib")
+    vscode_dir = path.join(prefix, "vscode")
+    dst_muss = path.join(bin_dir, "muss" + suf)
+    dst_gus = path.join(bin_dir, "gus" + suf)
+    dst_macc = path.join(bin_dir, "macc" + suf)
+    dst_upd = path.join(bin_dir, "muss-updater" + suf)
+    manifest_path = path.join(prefix, "manifest.txt")
+
+    if dry_run:
+        log_info(f"[dry-run] olusturulacak: {bin_dir}")
+        if install_stdlib:
+            log_info(f"[dry-run] olusturulacak: {stdlib_dir}")
+        log_info(f"[dry-run] kopyalanacak: {src_muss} -> {dst_muss}")
+        log_info(f"[dry-run] kopyalanacak: {src_gus} -> {dst_gus}")
+        if len(src_macc) > 0:
+            log_info(f"[dry-run] kopyalanacak: {src_macc} -> {dst_macc}")
+        if len(src_upd) > 0:
+            log_info(f"[dry-run] kopyalanacak: {src_upd} -> {dst_upd}")
+        if install_stdlib:
+            for sf in stdlib_files():
+                sp = path.join(path.join(source_dir, "stdlib"), sf)
+                if fs.is_file(sp):
+                    log_info(f"[dry-run] kopyalanacak: {sp} -> {path.join(stdlib_dir, sf)}")
+        if not no_path:
+            configure_path(prefix, bin_dir, stdlib_dir, true)
+        print_doctor()
+        log_ok("[dry-run] Kurulum simulasyonu tamamlandi.")
+        return
+
+    fs.mkdir_all(bin_dir)
+    if install_stdlib:
+        fs.mkdir_all(stdlib_dir)
+
+    if not fs.copy_file(src_muss, dst_muss):
+        log_error(f"muss kopyalanamadi: {dst_muss}")
+        os.exit(1)
+    if not fs.copy_file(src_gus, dst_gus):
+        log_error(f"gus kopyalanamadi: {dst_gus}")
+        os.exit(1)
+    if os.is_unix():
+        os.exec(f"chmod +x \"{dst_muss}\"")
+        os.exec(f"chmod +x \"{dst_gus}\"")
+
+    manifest_lines: list[str] = [
+        f"version={INSTALLER_VERSION}",
+        f"installed_at={time.iso_utc()}",
+        f"platform={os.name()}/{os.arch()}",
+        make_manifest_entry(path.join("bin", "muss" + suf), dst_muss),
+        make_manifest_entry(path.join("bin", "gus" + suf), dst_gus)
+    ]
+
+    if len(src_macc) > 0 and fs.copy_file(src_macc, dst_macc):
+        if os.is_unix():
+            os.exec(f"chmod +x \"{dst_macc}\"")
+        manifest_lines.push(make_manifest_entry(path.join("bin", "muss" + suf).replace("muss", "macc"), dst_macc))
+
+    if len(src_upd) > 0 and fs.copy_file(src_upd, dst_upd):
+        if os.is_unix():
+            os.exec(f"chmod +x \"{dst_upd}\"")
+        manifest_lines.push(make_manifest_entry(path.join("bin", "muss-updater" + suf), dst_upd))
+
+    stdlib_count = 0
+    if install_stdlib:
+        for sf in stdlib_files():
+            sp = path.join(path.join(source_dir, "stdlib"), sf)
+            if fs.is_file(sp):
+                dp = path.join(stdlib_dir, sf)
+                if not fs.copy_file(sp, dp):
+                    log_error(f"stdlib kopyalanamadi: {dp}")
+                    os.exit(1)
+                manifest_lines.push(make_manifest_entry(path.join("stdlib", sf), dp))
+                stdlib_count += 1
+
+    src_vsix = path.join(path.join(source_dir, "vscode-muss"), VSIX_NAME)
+    installed_vsix = ""
+    if copy_vsix and fs.is_file(src_vsix):
+        fs.mkdir_all(vscode_dir)
+        dst_vsix = path.join(vscode_dir, VSIX_NAME)
+        if fs.copy_file(src_vsix, dst_vsix):
+            manifest_lines.push(make_manifest_entry(path.join("vscode", VSIX_NAME), dst_vsix))
+            installed_vsix = dst_vsix
+
+    if not fs.write_lines(manifest_path, manifest_lines):
+        log_error(f"manifest.txt yazilamadi: {manifest_path}")
+        os.exit(1)
+
+    log_ok(f"Kuruldu: muss, gus, {stdlib_count} stdlib modulu -> {prefix}")
+    if len(installed_vsix) > 0 and with_vscode:
+        rc = os.exec(f"code --install-extension \"{installed_vsix}\" --force")
+        if rc == 0:
+            log_ok("VS Code eklentisi kuruldu.")
+        else:
+            log_warn(f"VS Code eklentisi kurulamadi (rc={rc}).")
+
+    if not no_path:
+        configure_path(prefix, bin_dir, stdlib_dir, false)
+
+    print_doctor()
+    log_ok("Muss kurulumu tamamlandi! Test etmek icin: muss version && gus version")
+
+fn run_install_wizard(initial_prefix: str, source_dir: str, initial_no_path: bool, initial_with_vscode: bool, dry_run: bool, minimal: bool):
+    print_banner()
+    print("")
+    log_info("Etkilesimli kurulum sihirbazi baslatildi (Enter = varsayilan deger).")
+    print("")
+
+    src = source_dir
+    if len(find_source_bin(src, "muss")) == 0:
+        src = ask_text("Kaynak dizini (muss/gus iceren klasor): ", src)
+        print("")
+
+    prefix = ask_text(f"1/5 Kurulum dizini [{initial_prefix}]: ", initial_prefix)
+
+    install_stdlib = not minimal
+    copy_vsix = not minimal
+    if not minimal:
+        print("")
+        print("2/5 Kurulum profili secin:")
+        print("  [1] Tam kurulum (muss + gus + stdlib + VS Code paketi) [varsayilan]")
+        print("  [2] Standart    (muss + gus + stdlib)")
+        print("  [3] Minimal     (sadece muss + gus)")
+        choice = ask_text("Seciminiz [1/2/3]: ", "1")
+        if choice == "2":
+            install_stdlib = true
+            copy_vsix = false
+        elif choice == "3":
+            install_stdlib = false
+            copy_vsix = false
+        else:
+            install_stdlib = true
+            copy_vsix = true
+    else:
+        print("2/5 Kurulum profili: Minimal (--minimal)")
+
+    print("")
+    add_path = ask_yes_no("3/5 Kullanici PATH ve MUSS_STDLIB_PATH eklensin mi? [E/h]: ", not initial_no_path)
+    no_path = not add_path
+
+    with_vscode = false
+    src_vsix = path.join(path.join(src, "vscode-muss"), VSIX_NAME)
+    if copy_vsix and fs.is_file(src_vsix):
+        print("")
+        with_vscode = ask_yes_no("4/5 VS Code eklentisi otomatik kurulsun mu? [e/H]: ", initial_with_vscode)
+    else:
+        print("")
+        log_info("4/5 VS Code eklentisi adimi atlandi.")
+
+    profile_label = "Minimal"
+    if install_stdlib and copy_vsix:
+        profile_label = "Tam kurulum"
+    elif install_stdlib:
+        profile_label = "Standart"
+
+    print("")
+    print(term.bold("Kurulum Ozeti:"))
+    print(f"  Kaynak  : {src}")
+    print(f"  Hedef   : {prefix}")
+    print(f"  Profil  : {profile_label}")
+    print(f"  PATH    : {'eklenecek' if not no_path else 'degistirilmeyecek'}")
+    print(f"  VS Code : {'otomatik kurulacak' if with_vscode else 'hayir'}")
+    if dry_run:
+        print("  Mod     : dry-run (diske yazilmayacak)")
+    print("")
+
+    proceed = ask_yes_no("5/5 Bu ayarlarla kuruluma baslansin mi? [E/h]: ", true)
+    if not proceed:
+        log_info("Kurulum kullanici tarafindan iptal edildi.")
+        return
+
+    print("")
+    cmd_install(prefix, src, no_path, with_vscode, dry_run, install_stdlib, copy_vsix)
+
+fn run_installer():
+    if cli_has_flag("--help") or cli_has_flag("-h"):
+        print_help()
+        return
+
+    prefix = cli_get_option("--prefix=", default_prefix())
+    dry_run = cli_has_flag("--dry-run")
+    no_path = cli_has_flag("--no-path")
+    with_vscode = cli_has_flag("--with-vscode")
+    skip_prompts = cli_has_flag("-y") or cli_has_flag("--yes")
+    minimal = cli_has_flag("--minimal")
+
+    if cli_has_flag("--verify"):
+        cmd_verify(prefix)
+        return
+    if cli_has_flag("--status"):
+        cmd_status(prefix)
+        return
+    if cli_has_flag("--uninstall"):
+        cmd_uninstall(prefix, dry_run, skip_prompts)
+        return
+
+    source_dir = detect_source_dir()
+    if skip_prompts:
+        cmd_install(prefix, source_dir, no_path, with_vscode, dry_run, not minimal, not minimal)
+    else:
+        run_install_wizard(prefix, source_dir, no_path, with_vscode, dry_run, minimal)
+
+run_installer()

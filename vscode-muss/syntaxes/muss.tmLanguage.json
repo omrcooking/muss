@@ -1,0 +1,272 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Muss",
+  "scopeName": "source.muss",
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#fstrings" },
+    { "include": "#strings" },
+    { "include": "#decorators-intrinsics" },
+    { "include": "#numbers" },
+    { "include": "#fn-def" },
+    { "include": "#struct-def" },
+    { "include": "#keywords" },
+    { "include": "#booleans-self" },
+    { "include": "#builtin-types" },
+    { "include": "#stdlib-modules" },
+    { "include": "#builtin-functions" },
+    { "include": "#fn-call" },
+    { "include": "#struct-type-name" },
+    { "include": "#operators" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.line.number-sign.muss",
+          "match": "#.*$"
+        }
+      ]
+    },
+    "fstrings": {
+      "patterns": [
+        {
+          "name": "string.quoted.double.fstring.muss",
+          "begin": "[fF]\"",
+          "end": "\"",
+          "patterns": [
+            {
+              "name": "constant.character.escape.muss",
+              "match": "\\\\[nt\\\"'\\\\r0]|\\{\\{|\\}\\}"
+            },
+            {
+              "name": "meta.embedded.expression.muss",
+              "begin": "\\{",
+              "end": "\\}",
+              "beginCaptures": {
+                "0": { "name": "punctuation.section.interpolation.begin.muss" }
+              },
+              "endCaptures": {
+                "0": { "name": "punctuation.section.interpolation.end.muss" }
+              },
+              "patterns": [
+                { "include": "#fstrings" },
+                { "include": "#strings" },
+                { "include": "#decorators-intrinsics" },
+                { "include": "#numbers" },
+                { "include": "#keywords" },
+                { "include": "#booleans-self" },
+                { "include": "#stdlib-modules" },
+                { "include": "#builtin-functions" },
+                { "include": "#fn-call" },
+                { "include": "#struct-type-name" },
+                { "include": "#operators" }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.single.fstring.muss",
+          "begin": "[fF]'",
+          "end": "'",
+          "patterns": [
+            {
+              "name": "constant.character.escape.muss",
+              "match": "\\\\[nt\\\"'\\\\r0]|\\{\\{|\\}\\}"
+            },
+            {
+              "name": "meta.embedded.expression.muss",
+              "begin": "\\{",
+              "end": "\\}",
+              "beginCaptures": {
+                "0": { "name": "punctuation.section.interpolation.begin.muss" }
+              },
+              "endCaptures": {
+                "0": { "name": "punctuation.section.interpolation.end.muss" }
+              },
+              "patterns": [
+                { "include": "#strings" },
+                { "include": "#decorators-intrinsics" },
+                { "include": "#numbers" },
+                { "include": "#keywords" },
+                { "include": "#booleans-self" },
+                { "include": "#stdlib-modules" },
+                { "include": "#builtin-functions" },
+                { "include": "#fn-call" },
+                { "include": "#operators" }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.double.muss",
+          "begin": "\"",
+          "end": "\"",
+          "patterns": [
+            {
+              "name": "constant.character.escape.muss",
+              "match": "\\\\[nt\\\"'\\\\r0]"
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.single.muss",
+          "begin": "'",
+          "end": "'",
+          "patterns": [
+            {
+              "name": "constant.character.escape.muss",
+              "match": "\\\\[nt\\\"'\\\\r0]"
+            }
+          ]
+        }
+      ]
+    },
+    "decorators-intrinsics": {
+      "patterns": [
+        {
+          "name": "entity.name.function.decorator.muss",
+          "match": "@(overboost|inline|unroll|parallel|simd|vectorize|pure|hot|memo|derive|align|packed)\\b"
+        },
+        {
+          "name": "support.function.intrinsic.muss",
+          "match": "@(assert|log|fields|field_count|type_of|sizeof|cpu_cores|likely|unlikely|assume|prefetch|env|include_str|target|overboost_enabled|boost_level|line|file)\\b"
+        },
+        {
+          "name": "entity.name.function.decorator.custom.muss",
+          "match": "@[A-Za-z_][A-Za-z0-9_]*"
+        }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "name": "constant.numeric.hex.muss",
+          "match": "\\b0[xX][0-9a-fA-F_]+\\b"
+        },
+        {
+          "name": "constant.numeric.float.muss",
+          "match": "\\b[0-9][0-9_]*\\.[0-9][0-9_]*([eE][+-]?[0-9]+)?\\b|\\b[0-9][0-9_]*[eE][+-]?[0-9]+\\b"
+        },
+        {
+          "name": "constant.numeric.integer.muss",
+          "match": "\\b[0-9][0-9_]*\\b"
+        }
+      ]
+    },
+    "fn-def": {
+      "match": "\\b(fn)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+      "captures": {
+        "1": { "name": "storage.type.function.muss" },
+        "2": { "name": "entity.name.function.muss" }
+      }
+    },
+    "struct-def": {
+      "match": "\\b(struct)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+      "captures": {
+        "1": { "name": "storage.type.struct.muss" },
+        "2": { "name": "entity.name.type.struct.muss" }
+      }
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.muss",
+          "match": "\\b(if|elif|else|while|for|in|match|case|return|break|continue|pass|try|except|finally|raise|defer)\\b"
+        },
+        {
+          "name": "keyword.other.meta.muss",
+          "match": "\\b(meta|when|overboost|const|type)\\b"
+        },
+        {
+          "name": "storage.type.muss",
+          "match": "\\b(fn|struct|enum|use|import|mut)\\b"
+        },
+        {
+          "name": "keyword.operator.logical.muss",
+          "match": "\\b(and|or|not)\\b"
+        }
+      ]
+    },
+    "booleans-self": {
+      "patterns": [
+        {
+          "name": "constant.language.boolean.muss",
+          "match": "\\b(true|false|True|False|none|None)\\b"
+        },
+        {
+          "name": "variable.language.self.muss",
+          "match": "\\bself\\b"
+        }
+      ]
+    },
+    "builtin-types": {
+      "patterns": [
+        {
+          "name": "support.type.primitive.muss",
+          "match": "\\b(int|i64|float|f64|bool|str|string|list|set|map|void|None)\\b(?!\\s*\\.)"
+        }
+      ]
+    },
+    "stdlib-modules": {
+      "patterns": [
+        {
+          "name": "support.class.module.muss",
+          "match": "\\b(math|str|io|fs|time|sys|rand|boost|json|path|os|crypto|encoding|term|csv|stats|algo|collections|testing|cli|log)(?=\\s*\\.)"
+        }
+      ]
+    },
+    "builtin-functions": {
+      "patterns": [
+        {
+          "name": "support.function.builtin.muss",
+          "match": "\\b(print|eprint|len|abs|min|max|sum|any|all|sorted|reversed|chr|ord|hex|bin|set|range|enumerate|assert|panic|input|int|float|bool|str)(?=\\s*\\()"
+        }
+      ]
+    },
+    "fn-call": {
+      "patterns": [
+        {
+          "name": "entity.name.function.call.muss",
+          "match": "\\b([a-z_][A-Za-z0-9_]*)(?=\\s*\\()"
+        }
+      ]
+    },
+    "struct-type-name": {
+      "patterns": [
+        {
+          "name": "entity.name.type.muss",
+          "match": "\\b[A-Z][A-Za-z0-9_]*\\b"
+        }
+      ]
+    },
+    "operators": {
+      "patterns": [
+        {
+          "name": "keyword.operator.range.muss",
+          "match": "\\.\\.=|\\.\\."
+        },
+        {
+          "name": "keyword.operator.arrow.muss",
+          "match": "->"
+        },
+        {
+          "name": "keyword.operator.assignment.muss",
+          "match": "//=|<<=|>>=|\\+=|-=|\\*=|/=|%=|&=|\\|=|\\^=|="
+        },
+        {
+          "name": "keyword.operator.comparison.muss",
+          "match": "==|!=|<=|>=|<|>"
+        },
+        {
+          "name": "keyword.operator.arithmetic.muss",
+          "match": "\\?\\?|\\?|\\*\\*|//|<<|>>|[+\\-*/%&|^~]"
+        }
+      ]
+    }
+  }
+}

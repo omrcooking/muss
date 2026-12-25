@@ -1,0 +1,47 @@
+use math
+use boost
+
+fn stats_mean(xs: list[float]) -> float:
+    n = len(xs)
+    if n == 0:
+        return 0.0
+    return boost.sum_float(xs) / float(n)
+
+fn stats_median(xs: list[float]) -> float:
+    n = len(xs)
+    if n == 0:
+        return 0.0
+    s = sorted(xs)
+    mid = n // 2
+    if n % 2 == 1:
+        return s[mid]
+    return (s[mid - 1] + s[mid]) * 0.5
+
+fn stats_variance(xs: list[float]) -> float:
+    n = len(xs)
+    if n == 0:
+        return 0.0
+    m = stats_mean(xs)
+    acc = 0.0
+    for x in xs:
+        d = x - m
+        acc += d * d
+    return acc / float(n)
+
+fn stats_stddev(xs: list[float]) -> float:
+    return math.sqrt(stats_variance(xs))
+
+fn stats_min_max(xs: list[float]) -> (float, float):
+    if len(xs) == 0:
+        return (0.0, 0.0)
+    return (boost.min_float(xs), boost.max_float(xs))
+
+fn stats_normalize(xs: list[float]) -> list[float]:
+    lo, hi = stats_min_max(xs)
+    span = hi - lo
+    if span == 0.0:
+        return boost.fill_float(len(xs), 0.0)
+    out: list[float] = []
+    for x in xs:
+        out.push((x - lo) / span)
+    return out

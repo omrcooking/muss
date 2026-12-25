@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="Muss Language Logo">
+  <!-- Cast-Iron chamfered octagon badge -->
+  <polygon
+    points="80,24 432,24 488,80 488,432 432,488 80,488 24,432 24,80"
+    fill="#15171C"
+    stroke="#282C36"
+    stroke-width="8"
+  />
+  <!-- Architectural M monogram (Warm Alabaster) -->
+  <polygon
+    points="92,148 132,108 184,108 256,212 328,108 380,108 420,148 420,404 356,404 356,218 256,304 156,218 156,404 92,404"
+    fill="#F4F1EA"
+  />
+  <!-- Overboost chevron (Signal Vermilion) -->
+  <polygon
+    points="194,404 256,336 318,404 282,404 256,374 230,404"
+    fill="#E8452C"
+  />
+  <!-- Forge Amber micro-core -->
+  <polygon
+    points="242,404 256,388 270,404"
+    fill="#F5A623"
+  />
+</svg>

@@ -1,0 +1,22 @@
+use math
+
+fn assert_eq_int(actual: int, expected: int, label: str = ""):
+    if actual != expected:
+        prefix = f"[{label}] " if len(label) > 0 else ""
+        panic(f"{prefix}expected {expected}, got {actual}")
+
+fn assert_eq_str(actual: str, expected: str, label: str = ""):
+    if actual != expected:
+        prefix = f"[{label}] " if len(label) > 0 else ""
+        panic(f"{prefix}expected '{expected}', got '{actual}'")
+
+fn assert_near(actual: float, expected: float, eps: float = 0.0001, label: str = ""):
+    diff = math.abs(actual - expected)
+    if diff > eps:
+        prefix = f"[{label}] " if len(label) > 0 else ""
+        panic(f"{prefix}expected ~{expected}, got {actual} (diff={diff})")
+
+fn assert_true(cond: bool, label: str = ""):
+    if not cond:
+        prefix = f"[{label}] " if len(label) > 0 else ""
+        panic(f"{prefix}condition was false")

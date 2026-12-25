@@ -1,0 +1,24 @@
+use sys
+
+fn cli_has_flag(flag: str) -> bool:
+    args = sys.args()
+    for i, a in enumerate(args):
+        if i > 0 and a == flag:
+            return true
+    return false
+
+fn cli_get_option(prefix: str, default_val: str = "") -> str:
+    args = sys.args()
+    plen = len(prefix)
+    for i, a in enumerate(args):
+        if i > 0 and a.starts_with(prefix):
+            return a.slice(plen, len(a))
+    return default_val
+
+fn cli_positionals() -> list[str]:
+    args = sys.args()
+    out: list[str] = []
+    for i, a in enumerate(args):
+        if i > 0 and not a.starts_with("-"):
+            out.push(a)
+    return out

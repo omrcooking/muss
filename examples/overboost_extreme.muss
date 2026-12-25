@@ -1,0 +1,108 @@
+use math
+use boost
+use time
+
+@align(64)
+struct FastVec:
+    x: float
+    y: float
+    z: float
+
+@pure
+fn mix_pure(a: int, b: int) -> int:
+    return (a * 31 + b * 17) ^ (a >> 2)
+
+@inline
+fn fast_scale(v: int) -> int:
+    return v * 8
+
+@overboost
+fn licm_kernel(n: int, base: int) -> int:
+    acc = 0
+    for i in 0..n:
+        factor = base * 4 + 7
+        acc += fast_scale(i) + factor
+    return acc
+
+@hot
+fn branch_kernel(n: int) -> int:
+    @assume(n >= 0)
+    total = 0
+    for i in 0..n:
+        if @likely(i % 10 != 0):
+            total += i
+        else:
+            total += i * 2
+    return total
+
+@overboost
+fn list_prefetch_kernel(xs: list[float]) -> float:
+    n = len(xs)
+    acc = 0.0
+    overboost:
+        @simd
+        for i in 0..n:
+            if i + 4 < n:
+                @prefetch(xs, i + 4)
+            acc += xs[i] * 2.0
+    return acc
+
+@memo
+fn grid_paths(r: int, c: int) -> int:
+    if r == 0 or c == 0:
+        return 1
+    return grid_paths(r - 1, c) + grid_paths(r, c - 1)
+
+@overboost(parallel)
+fn parallel_primes(limit: int) -> int:
+    p_count = 0
+    p_sum = 0
+    @parallel(dynamic)
+    for n in 2..=limit:
+        is_p = true
+        d = 2
+        while d * d <= n:
+            if n % d == 0:
+                is_p = false
+                break
+            d += 1
+        if is_p:
+            p_count += 1
+            p_sum += n
+    return p_count
+
+fn matmul_check(n: int) -> float:
+    a = boost.fill_float(n * n, 1.5)
+    b = boost.fill_float(n * n, 2.0)
+    c = boost.matmul(a, b, n)
+    return boost.sum_float(c)
+
+fn vec_pipeline(n: int) -> float:
+    a = boost.fill_float(n, 2.0)
+    b = boost.fill_float(n, 3.0)
+    c = boost.fill_float(n, 4.0)
+    fma = boost.fma_vec(a, b, c)
+    return boost.norm(fma)
+
+t0 = time.now_ms()
+lval = licm_kernel(50000, 11)
+bval = branch_kernel(50000)
+data = boost.fill_float(4096, 1.25)
+pval = list_prefetch_kernel(data)
+gval = grid_paths(15, 15)
+pcnt = parallel_primes(80000)
+mval = matmul_check(96)
+vval = vec_pipeline(1024)
+fv = FastVec(x: 1.0, y: 2.0, z: 3.0)
+elapsed = time.now_ms() - t0
+
+print(f"cores={@cpu_cores()}, boost_threads={boost.threads()}")
+print(f"licm={lval}")
+print(f"branch={bval}")
+print(f"prefetch={pval}")
+print(f"grid_paths(15,15)={gval}")
+print(f"primes(80000)={pcnt}")
+print(f"matmul_sum(96)={mval}")
+print(f"vec_norm={vval}")
+print(f"aligned_vec_size={@sizeof(FastVec)}")
+eprint(f"elapsed_ms={elapsed}")

@@ -1,0 +1,110 @@
+{
+  "Function": {
+    "prefix": "fn",
+    "body": [
+      "fn ${1:name}(${2:x: int}) -> ${3:int}:",
+      "    ${0:return x}"
+    ],
+    "description": "Define a Muss function"
+  },
+  "Meta Function": {
+    "prefix": "mfn",
+    "body": [
+      "meta fn ${1:compute}(${2:n: int}) -> ${3:int}:",
+      "    ${0:return n}"
+    ],
+    "description": "Define a compile-time meta function"
+  },
+  "Overboost Function": {
+    "prefix": "obfn",
+    "body": [
+      "@overboost",
+      "fn ${1:kernel}(${2:n: int}) -> ${3:int}:",
+      "    ${0:return n}"
+    ],
+    "description": "Define an @overboost hot function"
+  },
+  "Overboost Block": {
+    "prefix": "ob",
+    "body": [
+      "overboost:",
+      "    @simd",
+      "    for ${1:i} in 0..${2:n}:",
+      "        $0"
+    ],
+    "description": "Inline overboost SIMD block"
+  },
+  "Parallel Loop": {
+    "prefix": "par",
+    "body": [
+      "@parallel",
+      "for ${1:i} in 0..${2:n}:",
+      "    $0"
+    ],
+    "description": "OpenMP multi-core parallel loop"
+  },
+  "Derived Struct": {
+    "prefix": "struct",
+    "body": [
+      "@derive(Show, Eq, Clone)",
+      "struct ${1:Name}:",
+      "    ${2:x}: ${3:float}",
+      "    ${4:y}: ${5:float}",
+      "$0"
+    ],
+    "description": "Define a struct with derived Show, Eq, and Clone"
+  },
+  "Memoized Function": {
+    "prefix": "memo",
+    "body": [
+      "@memo",
+      "fn ${1:fib}(${2:n: int}) -> ${3:int}:",
+      "    if ${2:n} <= 1:",
+      "        return ${2:n}",
+      "    return ${1:fib}(${2:n} - 1) + ${1:fib}(${2:n} - 2)"
+    ],
+    "description": "Define a memoized recursive function"
+  },
+  "Match Statement": {
+    "prefix": "match",
+    "body": [
+      "match ${1:value}:",
+      "    case ${2:1}:",
+      "        ${3:pass}",
+      "    case _:",
+      "        ${0:pass}"
+    ],
+    "description": "Pattern matching block"
+  },
+  "Meta When": {
+    "prefix": "mwhen",
+    "body": [
+      "meta when @overboost_enabled():",
+      "    ${1:pass}",
+      "else:",
+      "    ${0:pass}"
+    ],
+    "description": "Compile-time conditional branch"
+  },
+  "For Range": {
+    "prefix": "forr",
+    "body": [
+      "for ${1:i} in 0..${2:n}:",
+      "    $0"
+    ],
+    "description": "Range for loop"
+  },
+  "Benchmark Template": {
+    "prefix": "bench",
+    "body": [
+      "use time",
+      "use boost",
+      "",
+      "t0 = time.now_ms()",
+      "${0:# workload}",
+      "elapsed = time.now_ms() - t0",
+      "eprint(f\"elapsed_ms={elapsed}\")"
+    ],
+    "description": "Timing template compatible with muss bench"
+  }
+}

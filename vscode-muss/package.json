@@ -1,0 +1,194 @@
+{
+  "name": "muss-lang",
+  "displayName": "Muss Language Support",
+  "description": "Syntax highlighting, diagnostics, IntelliSense, hover docs, snippets, multi-core LLVM Overboost build/run/bench, Gus.toml support, and LLVM IR/C11 preview for the Muss programming language.",
+  "version": "0.5.0",
+  "publisher": "muss",
+  "license": "MIT",
+  "icon": "images/icon.png",
+  "engines": {
+    "vscode": "^1.75.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Snippets",
+    "Linters"
+  ],
+  "keywords": [
+    "muss",
+    "meta",
+    "overboost",
+    "pythonic",
+    "compiler"
+  ],
+  "main": "./extension.js",
+  "activationEvents": [
+    "onLanguage:muss",
+    "onCommand:muss.run",
+    "onCommand:muss.runOverboost",
+    "onCommand:muss.build",
+    "onCommand:muss.bench",
+    "onCommand:muss.check",
+    "onCommand:muss.emitIr",
+    "onCommand:muss.emitC"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "muss",
+        "aliases": [
+          "Muss",
+          "muss"
+        ],
+        "extensions": [
+          ".muss"
+        ],
+        "configuration": "./language-configuration.json",
+        "icon": {
+          "light": "./images/file-icon.svg",
+          "dark": "./images/file-icon.svg"
+        }
+      },
+      {
+        "id": "toml",
+        "filenames": [
+          "Gus.toml"
+        ]
+      }
+    ],
+    "grammars": [
+      {
+        "language": "muss",
+        "scopeName": "source.muss",
+        "path": "./syntaxes/muss.tmLanguage.json"
+      }
+    ],
+    "snippets": [
+      {
+        "language": "muss",
+        "path": "./snippets/muss.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "muss.run",
+        "title": "Muss: Run File",
+        "icon": "$(play)"
+      },
+      {
+        "command": "muss.runOverboost",
+        "title": "Muss: Run with OVERBOOST (-O!)",
+        "icon": "$(zap)"
+      },
+      {
+        "command": "muss.build",
+        "title": "Muss: Build Executable (Overboost)",
+        "icon": "$(tools)"
+      },
+      {
+        "command": "muss.bench",
+        "title": "Muss: Benchmark (boost=0 vs boost=2 vs OVERBOOST)",
+        "icon": "$(dashboard)"
+      },
+      {
+        "command": "muss.check",
+        "title": "Muss: Check File",
+        "icon": "$(check)"
+      },
+      {
+        "command": "muss.emitIr",
+        "title": "Muss: Emit LLVM IR",
+        "icon": "$(file-code)"
+      },
+      {
+        "command": "muss.emitC",
+        "title": "Muss: Preview Generated C11 (legacy)",
+        "icon": "$(code)"
+      }
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "muss.run",
+          "when": "resourceLangId == muss",
+          "group": "navigation@1"
+        },
+        {
+          "command": "muss.runOverboost",
+          "when": "resourceLangId == muss",
+          "group": "navigation@2"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "muss.run",
+          "when": "editorLangId == muss",
+          "group": "muss@1"
+        },
+        {
+          "command": "muss.runOverboost",
+          "when": "editorLangId == muss",
+          "group": "muss@2"
+        },
+        {
+          "command": "muss.build",
+          "when": "editorLangId == muss",
+          "group": "muss@3"
+        },
+        {
+          "command": "muss.bench",
+          "when": "editorLangId == muss",
+          "group": "muss@4"
+        },
+        {
+          "command": "muss.check",
+          "when": "editorLangId == muss",
+          "group": "muss@5"
+        },
+        {
+          "command": "muss.emitIr",
+          "when": "editorLangId == muss",
+          "group": "muss@6"
+        },
+        {
+          "command": "muss.emitC",
+          "when": "editorLangId == muss",
+          "group": "muss@7"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Muss",
+      "properties": {
+        "muss.compilerPath": {
+          "type": "string",
+          "default": "",
+          "description": "Path to muss compiler executable. Leave empty to auto-discover from workspace target/release or PATH."
+        },
+        "muss.defaultBoost": {
+          "type": "string",
+          "enum": [
+            "boost0",
+            "boost1",
+            "boost2",
+            "overboost",
+            "turbo"
+          ],
+          "default": "overboost",
+          "description": "Default optimization level used by Muss: Build Executable."
+        },
+        "muss.jobs": {
+          "type": "number",
+          "default": 0,
+          "minimum": 0,
+          "description": "Number of CPU threads for multi-core compilation (0 = auto-detect)."
+        },
+        "muss.checkOnSave": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically run 'muss check' on open and save to show inline diagnostics."
+        }
+      }
+    }
+  }
+}
